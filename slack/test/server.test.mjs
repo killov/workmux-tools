@@ -12,6 +12,8 @@ import { startMock } from "./mock-slack.mjs";
 
 const SERVER = fileURLToPath(new URL("../server.mjs", import.meta.url));
 const BOT_TOKEN = "xoxb-test-dummy-token";
+const USER_TOKEN = "xoxp-test-anna-token";
+const CONFIG_TOKEN = "xoxe.xoxp-1-dummy";
 const HOOK_URL = "https://app.workmux.com/api/hooks/test-token";
 
 const freePort = () =>
@@ -137,8 +139,9 @@ describe("slack plugin", () => {
     assert.ok(!r.isError);
     assert.equal(r.structuredContent.registered, false);
     const steps = r.structuredContent.steps.join("\n");
-    for (const s of [HOOK_URL, "app_mention", "message.channels", "message.im"]) assert.ok(steps.includes(s), s);
-    assert.ok(!steps.includes("reaction_added"));
+    for (const s of [HOOK_URL, "app_mention", "message.im", "message.mpim"]) assert.ok(steps.includes(s), s);
+    for (const s of ["reaction_added", "message.channels", "on behalf of users"]) assert.ok(!steps.includes(s), s);
+    assert.deepEqual(r.structuredContent.state, { user_id: null, bot_user_id: "U0BOT", bot_dm: null });
     assert.deepEqual(JSON.parse(r.content[0].text), r.structuredContent);
   });
 
@@ -176,7 +179,7 @@ describe("slack plugin with an app configuration token", () => {
   let client;
   before(async () => {
     mock = await startMock(0, "127.0.0.1");
-    plugin = await startPlugin(mock.port, { SLACK_BOT_TOKEN: BOT_TOKEN, SLACK_APP_CONFIG_TOKEN: "xoxe.xoxp-1-dummy", SLACK_APP_ID: "A123" });
+    plugin = await startPlugin(mock.port, { SLACK_BOT_TOKEN: BOT_TOKEN, SLACK_APP_CONFIG_TOKEN: CONFIG_TOKEN, SLACK_APP_ID: "A123" });
     client = await connect(plugin.url);
   });
   after(async () => {
@@ -198,7 +201,8 @@ describe("slack plugin with an app configuration token", () => {
     assert.match(r.structuredContent.note, /reinstall/);
     const es = mock.state.manifest.settings.event_subscriptions;
     assert.equal(es.request_url, HOOK_URL);
-    assert.deepEqual(es.bot_events, ["app_mention", "message.channels", "message.groups", "message.im", "message.mpim", "reaction_added"]);
+    assert.deepEqual(es.bot_events, ["app_mention", "message.im", "message.mpim", "reaction_added"]);
+    assert.equal(es.user_events, undefined);
     assert.ok(mock.state.manifest.oauth_config.scopes.bot.includes("app_mentions:read"));
   });
 
@@ -223,5 +227,166 @@ describe("slack plugin with an app configuration token", () => {
     assert.ok(r.structuredContent.steps.some((s) => s.includes(HOOK_URL)));
     await c.close();
     bad.child.kill("SIGTERM");
+  });
+});
+
+describe("slack plugin acting as the connected person", () => {
+  let mock;
+  let plugin;
+  let both;
+  let botOnly;
+  before(async () => {
+    mock = await startMock(0, "127.0.0.1");
+    plugin = await startPlugin(mock.port);
+    both = await connect(plugin.url, { "x-workmux-oauth-token": BOT_TOKEN, "x-workmux-slack-user-token": USER_TOKEN });
+    botOnly = await connect(plugin.url, { "x-workmux-oauth-token": BOT_TOKEN });
+  });
+  after(async () => {
+    await both?.close();
+    await botOnly?.close();
+    plugin?.child.kill("SIGTERM");
+    mock?.server.close();
+  });
+
+  const posted = (ts) => mock.state.messages.find((m) => m.ts === ts);
+
+  test("send_message posts as the person by default and as the app with as: app", async () => {
+    const mine = json(await both.callTool({ name: "send_message", arguments: { channel: "C123", text: "as anna" } }));
+    assert.equal(mine.as, "user");
+    assert.equal(posted(mine.ts).user, "U0ANNA");
+    assert.equal(posted(mine.ts).bot_id, undefined);
+    const app = json(await both.callTool({ name: "send_message", arguments: { channel: "C123", text: "as app", as: "app" } }));
+    assert.equal(app.as, "app");
+    assert.equal(posted(app.ts).user, "U0BOT");
+    assert.equal(posted(app.ts).bot_id, "B0BOT");
+  });
+
+  test("without a user token the default is the app and as: user explains what to connect", async () => {
+    const r = json(await botOnly.callTool({ name: "send_message", arguments: { channel: "C123", text: "default app" } }));
+    assert.equal(r.as, "app");
+    const refused = await botOnly.callTool({ name: "send_message", arguments: { channel: "C123", text: "x", as: "user" } });
+    assert.ok(refused.isError);
+    assert.match(refused.content[0].text, /Slack \(user token\).*chat:write.*im:history/);
+  });
+
+  test("reads a channel and a DM the app is not in as the person", async () => {
+    const { ts } = json(await both.callTool({ name: "send_message", arguments: { channel: "C789", text: "only anna is here" } }));
+    const history = json(await both.callTool({ name: "read_channel", arguments: { channel: "C789" } }));
+    assert.equal(history.messages[0].text, "only anna is here");
+    const thread = json(await both.callTool({ name: "read_thread", arguments: { channel: "C789", thread_ts: ts } }));
+    assert.equal(thread.messages[0].ts, ts);
+    const dm = await both.callTool({ name: "read_channel", arguments: { channel: "D0BOB" } });
+    assert.ok(!dm.isError, dm.content[0].text);
+    const app = await both.callTool({ name: "read_channel", arguments: { channel: "C789", as: "app" } });
+    assert.ok(app.isError);
+    assert.match(app.content[0].text, /not_in_channel.*as: "user"/);
+  });
+
+  test("list_channels as the person includes DMs", async () => {
+    const { channels } = json(await both.callTool({ name: "list_channels", arguments: {} }));
+    assert.ok(channels.some((c) => c.id === "D0BOB" && c.user === "U0BOB"));
+    assert.equal(channels.find((c) => c.id === "C789").is_member, true);
+    const app = json(await both.callTool({ name: "list_channels", arguments: { as: "app" } }));
+    assert.ok(!app.channels.some((c) => c.id === "D0BOB"));
+    assert.equal(app.channels.find((c) => c.id === "C789").is_member, false);
+  });
+
+  test("add_reaction reacts as the person and as the app", async () => {
+    const { ts } = json(await both.callTool({ name: "send_message", arguments: { channel: "C123", text: "react" } }));
+    assert.equal(json(await both.callTool({ name: "add_reaction", arguments: { channel: "C123", timestamp: ts, name: "eyes" } })).as, "user");
+    assert.equal(json(await both.callTool({ name: "add_reaction", arguments: { channel: "C123", timestamp: ts, name: "eyes", as: "app" } })).as, "app");
+    assert.deepEqual(posted(ts).reactions.map((r) => r.users[0]), ["U0ANNA", "U0BOT"]);
+  });
+
+  test("auth_status shows both identities and missing user scopes", async () => {
+    const r = await both.callTool({ name: "auth_status", arguments: {} });
+    const s = json(r);
+    assert.equal(s.default_as, "user");
+    assert.equal(s.app.user_id, "U0BOT");
+    assert.equal(s.app.bot_id, "B0BOT");
+    assert.equal(s.user.user_id, "U0ANNA");
+    assert.deepEqual(s.user.missing_scopes, []);
+    assert.ok(!r.content[0].text.includes(USER_TOKEN));
+    const narrow = await connect(plugin.url, { "x-workmux-slack-user-token": "xoxp-noscope-anna-token" });
+    const n = json(await narrow.callTool({ name: "auth_status", arguments: {} }));
+    assert.equal(n.active, "none");
+    assert.equal(n.app, null);
+    assert.ok(n.user.missing_scopes.includes("chat:write"));
+    assert.ok(!n.user.missing_scopes.includes("search:read"));
+    await narrow.close();
+  });
+
+  test("events_subscribe without a config token adds the user events to the steps", async () => {
+    const r = await both.callTool({ name: "events_subscribe", arguments: { url: HOOK_URL, kinds: ["app_mention", "message", "user_dm", "user_mention"] } });
+    const { registered, steps, state } = r.structuredContent;
+    assert.equal(registered, false);
+    const userStep = steps.find((s) => s.includes("on behalf of users"));
+    for (const e of ["message.im", "message.mpim", "message.channels", "message.groups", "search:read"]) assert.ok(userStep.includes(e), e);
+    assert.deepEqual(state, { user_id: "U0ANNA", bot_user_id: "U0BOT", bot_dm: "D0APP" });
+  });
+
+  test("events_subscribe without a user token says what to connect", async () => {
+    const r = await botOnly.callTool({ name: "events_subscribe", arguments: { url: HOOK_URL, kinds: ["message", "user_dm", "user_mention"] } });
+    const { steps, note, state } = r.structuredContent;
+    assert.ok(!steps.some((s) => s.includes("on behalf of users")));
+    assert.match(note, /Connect Slack \(user token\) in WorkMux with the scopes chat:write/);
+    assert.ok(steps.some((s) => s.startsWith("Connect Slack (user token)")));
+    assert.equal(state.user_id, null);
+  });
+
+  test("logs never contain the tokens", () => {
+    for (const t of [BOT_TOKEN, USER_TOKEN]) assert.ok(!plugin.logs().includes(t));
+  });
+});
+
+describe("slack plugin subscribing user events with an app configuration token", () => {
+  let mock;
+  let plugin;
+  before(async () => {
+    mock = await startMock(0, "127.0.0.1");
+    plugin = await startPlugin(mock.port, { SLACK_APP_CONFIG_TOKEN: CONFIG_TOKEN, SLACK_APP_ID: "A123" });
+  });
+  after(async () => {
+    plugin?.child.kill("SIGTERM");
+    mock?.server.close();
+  });
+
+  const subscribe = async (headers) => {
+    const c = await connect(plugin.url, headers);
+    const r = await c.callTool({ name: "events_subscribe", arguments: { url: HOOK_URL, kinds: ["app_mention", "message", "reaction_added", "user_dm", "user_mention"] } });
+    await c.close();
+    return r.structuredContent;
+  };
+
+  test("without a user token only bot events are registered", async () => {
+    const r = await subscribe({ "x-workmux-oauth-token": BOT_TOKEN });
+    assert.equal(r.registered, true);
+    assert.match(r.steps[0], /Connect Slack \(user token\)/);
+    assert.equal(mock.state.manifest.settings.event_subscriptions.user_events, undefined);
+  });
+
+  test("with a user token the user events and scopes are registered", async () => {
+    const r = await subscribe({ "x-workmux-oauth-token": BOT_TOKEN, "x-workmux-slack-user-token": USER_TOKEN });
+    assert.equal(r.registered, true);
+    assert.equal(r.steps, undefined);
+    assert.match(r.note, /user events message\.im, message\.mpim, message\.channels, message\.groups/);
+    assert.match(r.note, /reinstall/);
+    assert.deepEqual(r.state, { user_id: "U0ANNA", bot_user_id: "U0BOT", bot_dm: "D0APP" });
+    const { settings, oauth_config } = mock.state.manifest;
+    assert.deepEqual(settings.event_subscriptions.user_events, ["message.im", "message.mpim", "message.channels", "message.groups"]);
+    assert.deepEqual(settings.event_subscriptions.bot_events, ["app_mention", "message.im", "message.mpim", "reaction_added"]);
+    for (const s of ["chat:write", "im:history", "mpim:history", "channels:history", "groups:history", "search:read"]) assert.ok(oauth_config.scopes.user.includes(s), s);
+    assert.ok(oauth_config.scopes.bot.includes("im:write"));
+  });
+
+  test("a user token with missing scopes still registers and asks to reconnect", async () => {
+    const r = await subscribe({ "x-workmux-oauth-token": BOT_TOKEN, "x-workmux-slack-user-token": "xoxp-noscope-anna-token" });
+    assert.equal(r.registered, true);
+    assert.equal(r.state.user_id, "U0ANNA");
+    assert.match(r.steps[0], /Reconnect Slack \(user token\).*chat:write/);
+  });
+
+  test("logs never contain the tokens", () => {
+    for (const t of [BOT_TOKEN, USER_TOKEN, CONFIG_TOKEN]) assert.ok(!plugin.logs().includes(t));
   });
 });

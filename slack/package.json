@@ -17,5 +17,8 @@
   "dependencies": {
     "@modelcontextprotocol/sdk": "1.29.0",
     "zod": "3.25.76"
+  },
+  "devDependencies": {
+    "jq-wasm": "3.0.0-jq-1.8.2"
   }
 }

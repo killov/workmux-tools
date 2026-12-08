@@ -3,8 +3,9 @@
 //   node test/mock-slack.mjs [port]   -> serves http://0.0.0.0:<port>/api/<method> (default 8090)
 //   GET /_state                       -> the stored messages and app manifest
 //
-// Tokens are not checked beyond their prefix: xoxb-… is a bot token, xoxp-… a user token,
-// xoxe… an app configuration token; any other or no token answers invalid_auth / not_authed.
+// Tokens are not checked beyond their prefix: xoxb-… is the app's bot (U0BOT), xoxp-… the person Anna (U0ANNA)
+// with every user scope, xoxp-noscope-… Anna with search:read only, xoxe… an app configuration token; any other
+// or no token answers invalid_auth / not_authed. Each identity sees only the conversations it is a member of.
 
 import { createServer } from "node:http";
 import { pathToFileURL } from "node:url";
@@ -18,20 +19,40 @@ function freshState() {
     manifest: {
       display_information: { name: "WorkMux mock" },
       features: { bot_user: { display_name: "workmux-bot" } },
-      oauth_config: { scopes: { bot: ["chat:write", "channels:history"] } },
+      oauth_config: { scopes: { bot: ["chat:write", "channels:history"], user: ["search:read"] } },
       settings: {},
     },
   };
 }
 
+// members: which identities (bot, user) are in the conversation.
 const CHANNELS = [
-  { id: "C123", name: "general", is_private: false, is_member: true, num_members: 3 },
-  { id: "G456", name: "secret", is_private: true, is_member: false, num_members: 2 },
+  { id: "C123", name: "general", is_private: false, num_members: 3, members: ["bot", "user"] },
+  { id: "G456", name: "secret", is_private: true, num_members: 2, members: [] },
+  { id: "C789", name: "team-anna", is_private: false, num_members: 2, members: ["user"] },
+  { id: "D0BOB", is_im: true, user: "U0BOB", members: ["user"] },
+  { id: "D0APP", is_im: true, members: ["bot", "user"] },
 ];
+const BOT_DM = "D0APP";
 const USERS = [
   { id: "U0BOT", name: "workmux-bot", real_name: "WorkMux", is_bot: true, deleted: false },
   { id: "U0ANNA", name: "anna", real_name: "Anna Example", is_bot: false, deleted: false },
+  { id: "U0BOB", name: "bob", real_name: "Bob Example", is_bot: false, deleted: false },
 ];
+const IDENTITY = {
+  bot: { user: "workmux-bot", user_id: "U0BOT", bot_id: "B0BOT" },
+  user: { user: "anna", user_id: "U0ANNA" },
+};
+const BOT_SCOPES = ["chat:write", "channels:read", "channels:history", "groups:read", "groups:history", "im:read", "im:history", "im:write", "mpim:history", "users:read"];
+const USER_SCOPES = ["chat:write", "channels:read", "channels:history", "groups:read", "groups:history", "im:read", "im:history", "mpim:read", "mpim:history", "reactions:write", "users:read", "search:read"];
+
+// Granted scopes for the x-oauth-scopes header, as Slack sends it.
+function scopesOf(token) {
+  if (token.startsWith("xoxb-")) return BOT_SCOPES;
+  if (token.startsWith("xoxp-noscope-")) return ["search:read"];
+  if (token.startsWith("xoxp-")) return USER_SCOPES;
+  return null;
+}
 
 function kindOf(token) {
   if (!token) return null;
@@ -41,26 +62,31 @@ function kindOf(token) {
   return "invalid";
 }
 
-function handle(state, method, p, kind) {
+function handle(state, method, p, kind, scopes) {
   const fail = (error, extra) => ({ ok: false, error, ...extra });
   if (!kind) return fail("not_authed");
   if (kind === "invalid") return fail("invalid_auth");
   if (method.startsWith("apps.manifest.") !== (kind === "config")) return fail("not_allowed_token_type");
+  if (scopes && !scopes.includes("chat:write") && !["auth.test", "search.messages"].includes(method)) return fail("missing_scope", { needed: "chat:write", provided: scopes.join(",") });
   const find = (channel, ts) => state.messages.find((m) => m.channel === channel && m.ts === ts);
-  const known = (channel) => CHANNELS.some((c) => c.id === channel);
+  const me = IDENTITY[kind];
+  // Like Slack: a public channel the identity is not in answers not_in_channel, anything else it cannot see is unknown.
+  const access = (channel) => {
+    const c = CHANNELS.find((x) => x.id === channel);
+    if (c?.members.includes(kind)) return null;
+    return c && !c.is_private && !c.is_im ? "not_in_channel" : "channel_not_found";
+  };
 
   switch (method) {
     case "auth.test":
-      return kind === "bot"
-        ? { ok: true, url: "https://mock.slack.com/", team: "Mock Team", team_id: "T123", user: "workmux-bot", user_id: "U0BOT", bot_id: "B0BOT" }
-        : { ok: true, url: "https://mock.slack.com/", team: "Mock Team", team_id: "T123", user: "anna", user_id: "U0ANNA" };
+      return { ok: true, url: "https://mock.slack.com/", team: "Mock Team", team_id: "T123", ...me };
     case "chat.postMessage": {
-      if (!known(p.channel)) return fail("channel_not_found");
+      if (access(p.channel)) return fail(access(p.channel));
       if (!p.text) return fail("no_text");
       if (p.thread_ts && !find(p.channel, p.thread_ts)) return fail("thread_not_found");
       const ts = `${1_700_000_000 + ++state.seq}.000100`;
-      const m = { channel: p.channel, type: "message", ts, user: kind === "bot" ? "U0BOT" : "U0ANNA", text: p.text };
-      if (kind === "bot") m.bot_id = "B0BOT";
+      const m = { channel: p.channel, type: "message", ts, user: me.user_id, text: p.text };
+      if (me.bot_id) m.bot_id = me.bot_id;
       if (p.thread_ts) {
         m.thread_ts = p.thread_ts;
         const parent = find(p.channel, p.thread_ts);
@@ -71,25 +97,33 @@ function handle(state, method, p, kind) {
       return { ok: true, channel: p.channel, ts, message: m };
     }
     case "conversations.history": {
-      if (!known(p.channel)) return fail("channel_not_found");
+      if (access(p.channel)) return fail(access(p.channel));
       const top = state.messages.filter((m) => m.channel === p.channel && (!m.thread_ts || m.thread_ts === m.ts));
       return { ok: true, messages: top.reverse().slice(0, Number(p.limit) || 100), has_more: false };
     }
     case "conversations.replies": {
+      if (access(p.channel)) return fail(access(p.channel));
       if (!find(p.channel, p.ts)) return fail("thread_not_found");
       const thread = state.messages.filter((m) => m.channel === p.channel && (m.ts === p.ts || m.thread_ts === p.ts));
       return { ok: true, messages: thread, has_more: false };
     }
-    case "conversations.list":
-      return { ok: true, channels: CHANNELS, response_metadata: { next_cursor: "" } };
+    case "conversations.list": {
+      const types = (p.types || "public_channel").split(",");
+      const typeOf = (c) => (c.is_im ? "im" : c.is_private ? "private_channel" : "public_channel");
+      const channels = CHANNELS.filter((c) => types.includes(typeOf(c)) && (!c.is_im || c.members.includes(kind))).map(({ members, ...c }) => ({ ...c, is_member: members.includes(kind) }));
+      return { ok: true, channels, response_metadata: { next_cursor: "" } };
+    }
+    case "conversations.open":
+      if (kind !== "bot" || p.users !== "U0ANNA") return fail("user_not_found");
+      return { ok: true, channel: { id: BOT_DM } };
     case "users.list":
       return { ok: true, members: USERS, response_metadata: { next_cursor: "" } };
     case "reactions.add": {
       const m = find(p.channel, p.timestamp);
       if (!m) return fail("message_not_found");
       m.reactions ??= [];
-      if (m.reactions.some((r) => r.name === p.name)) return fail("already_reacted");
-      m.reactions.push({ name: p.name, count: 1, users: ["U0BOT"] });
+      if (m.reactions.some((r) => r.name === p.name && r.users.includes(me.user_id))) return fail("already_reacted");
+      m.reactions.push({ name: p.name, count: 1, users: [me.user_id] });
       return { ok: true };
     }
     case "search.messages": {
@@ -110,8 +144,8 @@ function handle(state, method, p, kind) {
       } catch {
         return fail("invalid_manifest");
       }
-      const scopes = (m) => [...(m.oauth_config?.scopes?.bot || [])].sort().join(",");
-      const permissions_updated = scopes(manifest) !== scopes(state.manifest);
+      const granted = (m) => JSON.stringify(["bot", "user"].map((k) => [...(m.oauth_config?.scopes?.[k] || [])].sort()));
+      const permissions_updated = granted(manifest) !== granted(state.manifest);
       state.manifest = manifest;
       return { ok: true, app_id: APP_ID, permissions_updated };
     }
@@ -145,8 +179,10 @@ export function startMock(port = 0, host = "0.0.0.0") {
     const method = url.pathname.slice("/api/".length);
     const params = await readParams(req);
     const token = (req.headers.authorization || "").replace(/^Bearer\s+/i, "");
-    calls.push({ method, contentType: req.headers["content-type"] });
-    send(handle(state, method, params, kindOf(token)));
+    const scopes = scopesOf(token);
+    calls.push({ method, contentType: req.headers["content-type"], kind: kindOf(token) });
+    if (scopes) res.setHeader("x-oauth-scopes", scopes.join(","));
+    send(handle(state, method, params, kindOf(token), scopes));
   });
   return new Promise((resolve) => server.listen(port, host, () => resolve({ server, state, calls, port: server.address().port })));
 }

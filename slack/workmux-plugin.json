@@ -1,12 +1,12 @@
 {
   "$schema": "https://app.workmux.com/schemas/workmux-plugin.v1.json",
   "version": 1,
-  "pluginVersion": "1.0.0",
-  "changelog": "First versioned release.",
+  "pluginVersion": "1.1.0",
+  "changelog": "Acts as the connected person: with a user token (Slack (user token) connection or SLACK_USER_TOKEN) send_message, add_reaction, read_channel, read_thread and list_channels default to as: \"user\" (as: \"app\" keeps the app's bot); the user token asks for chat:write, history, read and reactions scopes. New event kinds user_dm (a DM or group DM to the person) and user_mention (<@person> in any channel the person is in) through Slack user events; they need WorkMux that passes the subscription state to the filter. A plain channel message without a mention no longer wakes the bot (a mention of the app arrives as app_mention), the person's own messages never do, and one message heard by both the app and the person wakes the bot once. auth_status reports both identities and missing user scopes.",
   "slug": "slack",
   "name": "Slack",
-  "description": "Slack through the Slack Web API: send messages and thread replies, read channels and threads, search, add reactions, list channels and users. Delivers Slack events (mentions of the app, new messages in its channels and DMs, reactions) to the bot: WorkMux subscribes the webhook itself. Authenticates with a WorkMux Slack OAuth connection or a bot token secret.",
-  "instructions": "Slack through the Slack Web API. Tools: auth_status, list_channels, list_users, send_message, read_channel, read_thread, search, add_reaction (events_subscribe and events_unsubscribe are called by WorkMux itself, never call them).\n\n1. Check access: auth_status returns the workspace, the bot's own user_id and bot_id and which token is used. Remember user_id: it is how you recognise your own messages and mentions of you (<@user_id>). With no token, tell the owner to connect Slack in WorkMux (the tool explains how).\n2. Find ids: list_channels (id, name, is_member) and list_users (id, name, real_name). Tools take channel ids (C…, G…, D…), not names. The bot only sees channels it was invited to (/invite @app in Slack); not_in_channel means invite it first.\n3. Write: send_message {channel, text} posts a message; add thread_ts to reply in a thread. Text is Slack mrkdwn: *bold*, _italic_, `code`, <@U123> mentions a user, <https://example.com|label> is a link. Ask the user before posting somewhere they did not ask for.\n4. Read: read_channel {channel} returns the newest messages (cursor for older pages, oldest/latest as ts bounds); read_thread {channel, thread_ts} returns a thread, the parent first.\n5. React: add_reaction {channel, timestamp, name} with an emoji name without colons, e.g. eyes or white_check_mark.\n6. Search: search {query} needs a user token with search:read (the Slack (user token) connection or SLACK_USER_TOKEN); with only a bot token it explains what is missing.\n\nAnswering a Slack event: the event line reads `<type> channel=<id> ts=<ts> thread_ts=<ts> user=<id>: <text>`. Reply with send_message {channel, thread_ts, text} using channel and thread_ts from the line (thread_ts is the thread of the message, or the message itself when it is not in a thread), so the answer lands in the thread. Never answer your own messages (user equals your user_id) or other bots' messages: that loops. A mention of you in a channel arrives twice, as app_mention and as message containing <@your user_id>: answer the app_mention and ignore that message. For reaction_added, react only when the user asked for something by the reaction. Read the thread with read_thread first when you need the context.\n\nThe plugin works with no files: nothing is uploaded or downloaded, and no file content or base64 goes through its tools.",
+  "description": "Slack through the Slack Web API: send messages and thread replies, read channels and threads, search, add reactions, list channels and users — as the connected person (user token) or as the app's bot. Delivers Slack events (mentions of the app, DMs to the app, reactions, and DMs and mentions of the connected person) to the bot: WorkMux subscribes the webhook itself. Authenticates with WorkMux Slack OAuth connections or token secrets.",
+  "instructions": "Slack through the Slack Web API. Tools: auth_status, list_channels, list_users, send_message, read_channel, read_thread, search, add_reaction (events_subscribe and events_unsubscribe are called by WorkMux itself, never call them).\n\nTwo identities: send_message, add_reaction, read_channel, read_thread and list_channels take as: \"user\" (the connected person: messages go out under their name and the tools see every channel and DM they are in; the default when a Slack user token is connected) or as: \"app\" (the app's bot: it sees only channels it was invited to; the default otherwise).\n\n1. Check access: auth_status returns the workspace, default_as, app {user_id, bot_id} (the bot) and user {user_id, missing_scopes} (the person). Remember both user_ids. With no token, tell the owner to connect Slack in WorkMux (the tool explains how); with missing_scopes, tell them to reconnect Slack (user token).\n2. Find ids: list_channels (id, name, is_member) and list_users (id, name, real_name). Tools take channel ids (C…, G…, D…), not names. not_in_channel with as: \"app\" means invite the app first (/invite @app) or use as: \"user\" when the person is in the channel.\n3. Write: send_message {channel, text} posts a message; add thread_ts to reply in a thread. Text is Slack mrkdwn: *bold*, _italic_, `code`, <@U123> mentions a user, <https://example.com|label> is a link. As the person, write only what they asked you to write or what their instructions in your memory cover. Before the first message as the person into a conversation they did not name, ask them in WorkMux.\n4. Read: read_channel {channel} returns the newest messages (cursor for older pages, oldest/latest as ts bounds); read_thread {channel, thread_ts} returns a thread, the parent first.\n5. React: add_reaction {channel, timestamp, name} with an emoji name without colons, e.g. eyes or white_check_mark.\n6. Search: search {query} uses the person's user token (search:read) and finds what they can see; with only a bot token it explains what is missing.\n\nAnswering a Slack event: the event line reads `<kind> channel=<id> ts=<ts> thread_ts=<ts> user=<id>: <text>`. Use channel and thread_ts from the line (thread_ts is the thread of the message, or the message itself when it is not in a thread), so the answer lands in the thread; read the thread with read_thread first when you need the context.\n- user_dm (someone wrote the person a DM or group DM) and user_mention (someone mentioned the person): the message is for the person, not for you. Answer with send_message {channel, thread_ts, text, as: \"user\"} only what the person asked you to answer or what their instructions in your memory cover; otherwise tell the person in WorkMux what came and do not answer in Slack.\n- message (a DM to the app), app_mention (a mention of the app) and reaction_added: answer as the app, send_message {channel, thread_ts, text, as: \"app\"}. For reaction_added, react only when the user asked for something by the reaction.\nNever answer the bot's own or other bots' messages: that loops. The person's own messages, including the ones you sent as them, never wake you.\n\nThe plugin works with no files: nothing is uploaded or downloaded, and no file content or base64 goes through its tools.",
   "build": {
     "dockerfile": "Dockerfile",
     "context": "."
@@ -33,7 +33,7 @@
     },
     {
       "env": "SLACK_USER_TOKEN",
-      "description": "User OAuth Token (xoxp-…) with search:read, only for the search tool, instead of the Slack (user token) connection.",
+      "description": "User OAuth Token (xoxp-…) of the connected person, instead of the Slack (user token) connection: the tools act as that person (as: \"user\") and user_dm / user_mention events come for them. Scopes as in the slack-user connection.",
       "required": false
     },
     {
@@ -60,6 +60,7 @@
         "im:read",
         "im:history",
         "mpim:history",
+        "im:write",
         "app_mentions:read",
         "reactions:read",
         "reactions:write",
@@ -72,10 +73,21 @@
       "provider": "slack-user",
       "header": "x-workmux-slack-user-token",
       "scopes": [
+        "chat:write",
+        "channels:read",
+        "channels:history",
+        "groups:read",
+        "groups:history",
+        "im:read",
+        "im:history",
+        "mpim:read",
+        "mpim:history",
+        "reactions:write",
+        "users:read",
         "search:read"
       ],
       "optional": true,
-      "description": "Only for the search tool: Slack search works with a user token."
+      "description": "The connected person: the tools post, react and read as them (as: \"user\", the default with this connection), search, and their DMs and mentions wake the bot (user_dm, user_mention)."
     }
   ],
   "events": {
@@ -94,15 +106,23 @@
       },
       {
         "type": "message",
-        "description": "A new message in a channel or DM the app is in (bot events message.channels, message.groups, message.im, message.mpim)"
+        "description": "A new message in a DM or group DM with the app (bot events message.im, message.mpim; channel messages wake the bot only as app_mention or user_mention)"
       },
       {
         "type": "reaction_added",
         "description": "Someone added an emoji reaction to a message in a channel the app is in"
+      },
+      {
+        "type": "user_dm",
+        "description": "Someone else wrote the connected person a DM or group DM (user events message.im, message.mpim; needs the Slack (user token) connection)"
+      },
+      {
+        "type": "user_mention",
+        "description": "Someone mentioned the connected person (<@id>) in a channel they are in, with or without the app (user events message.channels, message.groups)"
       }
     ],
-    "filter": "select(.type == \"event_callback\" and .event.bot_id == null and ((.event.subtype // \"\") | IN(\"\", \"thread_broadcast\", \"file_share\")))",
-    "extract": "\"\\(.event.type) channel=\\(.event.channel // .event.item.channel) ts=\\(.event.ts // .event.item.ts) thread_ts=\\(.event.thread_ts // .event.ts // .event.item.ts) user=\\(.event.user): \\(.event.text // .event.reaction // \"\")\"",
-    "dedupKey": ".event_id"
+    "filter": "def k: (.workmux.state // {}) as $s | .event as $e | $s.user_id as $u | (.authorizations[0].is_bot == true) as $b | if $e.type != \"message\" then $e.type elif $e.channel_type == \"im\" and $b or $e.channel == $s.bot_dm then \"message\" elif $u != null and $e.user == $u then null elif ($e.channel_type | IN(\"im\", \"mpim\")) then (if $b then \"message\" elif $u != null then \"user_dm\" else null end) elif $u != null and ($e.text // \"\" | contains(\"<@\\($u)>\")) then \"user_mention\" else null end; select(.type == \"event_callback\" and .event.bot_id == null and ((.event.subtype // \"\") | IN(\"\", \"thread_broadcast\", \"file_share\")) and k != null)",
+    "extract": "def k: (.workmux.state // {}) as $s | .event as $e | $s.user_id as $u | (.authorizations[0].is_bot == true) as $b | if $e.type != \"message\" then $e.type elif $e.channel_type == \"im\" and $b or $e.channel == $s.bot_dm then \"message\" elif $u != null and $e.user == $u then null elif ($e.channel_type | IN(\"im\", \"mpim\")) then (if $b then \"message\" elif $u != null then \"user_dm\" else null end) elif $u != null and ($e.text // \"\" | contains(\"<@\\($u)>\")) then \"user_mention\" else null end; \"\\(k) channel=\\(.event.channel // .event.item.channel) ts=\\(.event.ts // .event.item.ts) thread_ts=\\(.event.thread_ts // .event.ts // .event.item.ts) user=\\(.event.user): \\(.event.text // .event.reaction // \"\")\"",
+    "dedupKey": "if .event.type == \"reaction_added\" then \"\\(.team_id):r:\\(.event.item.channel):\\(.event.item.ts):\\(.event.user):\\(.event.reaction)\" else \"\\(.team_id):\\(.event.type):\\(.event.channel):\\(.event.ts)\" end"
   }
 }

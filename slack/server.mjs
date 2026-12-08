@@ -6,8 +6,9 @@
 //
 // Tokens, first match wins, decided per call:
 //   bot:    HTTP header x-workmux-oauth-token (WorkMux OAuth connection "slack") -> env SLACK_BOT_TOKEN
-//   user:   HTTP header x-workmux-slack-user-token ("slack-user") -> env SLACK_USER_TOKEN (search only)
+//   user:   HTTP header x-workmux-slack-user-token ("slack-user") -> env SLACK_USER_TOKEN (the connected person)
 //   config: env SLACK_APP_CONFIG_TOKEN + SLACK_APP_ID (events_subscribe / events_unsubscribe only)
+// Tools that take "as" act as the person (user token) by default when one is connected, else as the app (bot token).
 // Tokens are never logged or returned; outputs are scrubbed of them.
 
 import { createServer } from "node:http";
@@ -61,7 +62,29 @@ function userAuth(extra) {
   return null;
 }
 
+// A bot token passed as the user token cannot act as a person.
+function personAuth(extra) {
+  const auth = userAuth(extra);
+  return auth && !auth.token.startsWith("xoxb-") ? auth : null;
+}
+
 const configAuth = () => (env.SLACK_APP_CONFIG_TOKEN && env.SLACK_APP_ID ? { token: env.SLACK_APP_CONFIG_TOKEN, appId: env.SLACK_APP_ID } : null);
+
+// User token scopes for acting as the person and for the user_dm / user_mention events.
+const USER_SCOPES = [
+  "chat:write",
+  "channels:read",
+  "channels:history",
+  "groups:read",
+  "groups:history",
+  "im:read",
+  "im:history",
+  "mpim:read",
+  "mpim:history",
+  "reactions:write",
+  "users:read",
+  "search:read",
+];
 
 const SOURCE_TEXT = {
   header: `the token of the Slack OAuth connection WorkMux sent with this request (${BOT_HEADER} header)`,
@@ -73,8 +96,10 @@ const NO_AUTH_TEXT = [
   "Ask the project owner to set one of these in WorkMux (Project settings → Plugins → Slack):",
   "- the Slack OAuth connection shared with the bot (preferred; WorkMux passes the app's bot token with every call),",
   "- the secret SLACK_BOT_TOKEN with the app's Bot User OAuth Token (xoxb-…, Slack app → OAuth & Permissions).",
-  "Search additionally needs a user token: the Slack (user token) connection or the secret SLACK_USER_TOKEN with search:read.",
+  "Acting as a person and search need a user token: the Slack (user token) connection or the secret SLACK_USER_TOKEN.",
 ].join("\n");
+
+const NO_USER_TEXT = `Acting as the person (as: "user") needs a Slack user token: connect Slack (user token) in WorkMux or set the secret SLACK_USER_TOKEN (xoxp-…), with the scopes ${USER_SCOPES.join(", ")}. Use as: "app" to act as the app's bot.`;
 
 const NO_SEARCH_TEXT =
   "search needs a Slack user token with the search:read scope (Slack does not let bot tokens search). Connect Slack (user token) in WorkMux or set the secret SLACK_USER_TOKEN (xoxp-…).";
@@ -84,7 +109,7 @@ const SECRET_RE = /\b(?:xox[a-z]?|xapp)[.-][A-Za-z0-9.-]{6,}/g;
 const scrub = (text) => text.replace(SECRET_RE, "[redacted]");
 
 const ERROR_HINTS = {
-  not_in_channel: "The app is not a member of the channel: invite it in Slack with /invite @app.",
+  not_in_channel: 'The app is not a member of the channel: invite it in Slack with /invite @app, or use as: "user" when the person is in the channel.',
   channel_not_found: "Unknown channel id, or a private channel the app is not in; list_channels shows the ids it can see.",
   thread_not_found: "No thread with this thread_ts in the channel; use the ts of the thread's first message.",
   message_not_found: "No message with this timestamp in the channel.",
@@ -143,14 +168,38 @@ async function slackCall(method, params, token, { json = false } = {}) {
   const data = await res.json().catch(() => null);
   if (!data) throw new ToolError(`Slack ${method} did not answer JSON`);
   if (!data.ok) throw new SlackError(method, data);
+  // Not enumerable, so it never ends up in a tool result by accident.
+  Object.defineProperty(data, "oauthScopes", { value: res.headers.get("x-oauth-scopes") });
   return data;
 }
 
-function needBot(extra) {
-  const auth = botAuth(extra);
-  if (!auth) throw new ToolError(NO_AUTH_TEXT);
-  return auth.token;
+// as: "user" acts as the connected person, "app" as the app's bot; default is the person when connected.
+function pickAuth(extra, as) {
+  const person = personAuth(extra);
+  const identity = as ?? (person ? "user" : "app");
+  if (identity === "user") {
+    if (!person) throw new ToolError(NO_USER_TEXT);
+    return { as: "user", token: person.token };
+  }
+  if (identity !== "app") throw new ToolError('as must be "user" or "app"');
+  const bot = botAuth(extra);
+  if (!bot) throw new ToolError(NO_AUTH_TEXT);
+  return { as: "app", token: bot.token };
 }
+
+// auth.test of one token; a refused token is reported, not thrown, so the other identity still shows.
+async function whoAmI(token) {
+  try {
+    const r = await slackCall("auth.test", {}, token);
+    const scopes = r.oauthScopes?.split(",").map((s) => s.trim()).filter(Boolean);
+    return { team: r.team, team_id: r.team_id, url: r.url, user: r.user, user_id: r.user_id, bot_id: r.bot_id, scopes };
+  } catch (err) {
+    if (err instanceof ToolError) return { error: err.message };
+    throw err;
+  }
+}
+
+const missingUserScopes = (scopes) => (scopes ? USER_SCOPES.filter((s) => !scopes.includes(s)) : undefined);
 
 // Only the fields a bot needs; full Slack messages carry blocks, attachments and more.
 const message = (m) => ({
@@ -177,12 +226,17 @@ function requireString(args, key) {
 // ---------------------------------------------------------------------------------------------
 // Events (WorkMux calls events_subscribe / events_unsubscribe itself, see README.md)
 
-// Manifest kind -> Slack bot events, and the bot scope each bot event needs.
+// Manifest kind -> Slack events, and the scope each event needs (bot and user scopes share the names).
+// A plain channel message reaches the bot only as app_mention or user_mention, so message takes DMs only.
 const KIND_EVENTS = {
   app_mention: ["app_mention"],
-  message: ["message.channels", "message.groups", "message.im", "message.mpim"],
+  message: ["message.im", "message.mpim"],
   reaction_added: ["reaction_added"],
+  user_dm: ["message.im", "message.mpim"],
+  user_mention: ["message.channels", "message.groups"],
 };
+// Kinds Slack sends on behalf of the connected person (user_events), from every conversation they are in.
+const USER_KINDS = new Set(["user_dm", "user_mention"]);
 const EVENT_SCOPES = {
   app_mention: "app_mentions:read",
   "message.channels": "channels:history",
@@ -191,16 +245,50 @@ const EVENT_SCOPES = {
   "message.mpim": "mpim:history",
   reaction_added: "reactions:read",
 };
+// conversations.open of the app's DM with the person (state.bot_dm).
+const BOT_DM_SCOPE = "im:write";
+
+const union = (...lists) => [...new Set(lists.flat().filter(Boolean))];
 
 // WorkMux passes kinds as type strings; { type } objects are accepted too.
-function botEventsOf(kinds) {
+function eventsOf(kinds) {
   const types = (Array.isArray(kinds) && kinds.length ? kinds : Object.keys(KIND_EVENTS)).map((k) => (typeof k === "string" ? k : k?.type));
-  const events = new Set();
+  const bot = new Set();
+  const user = new Set();
   for (const t of types) {
     if (typeof t !== "string" || !/^[a-z_]+(\.[a-z_]+)?$/.test(t)) throw new ToolError(`kinds: ${JSON.stringify(t)} is not a Slack event type`);
-    for (const e of KIND_EVENTS[t] || [t]) events.add(e);
+    for (const e of KIND_EVENTS[t] || [t]) (USER_KINDS.has(t) ? user : bot).add(e);
   }
-  return [...events];
+  return { bot: [...bot], user: [...user] };
+}
+
+// The ids the manifest's event filter needs; WorkMux keeps them as the subscription state and puts them into
+// every payload as .workmux.state (see README.md). Slack names only one authorization per event, so the filter
+// cannot learn the person's id from the event itself.
+async function subscriptionState(extra) {
+  const bot = botAuth(extra);
+  const person = personAuth(extra);
+  const [app, user] = await Promise.all([bot && whoAmI(bot.token), person && whoAmI(person.token)]);
+  let botDm = null;
+  if (bot && user?.user_id) {
+    try {
+      botDm = (await slackCall("conversations.open", { users: user.user_id }, bot.token, { json: true })).channel.id;
+    } catch (err) {
+      if (!(err instanceof ToolError)) throw err;
+      log(`events_subscribe: no DM of the app with ${user.user_id}: ${err instanceof SlackError ? err.code : err.message}`);
+    }
+  }
+  return { state: { user_id: user?.user_id ?? null, bot_user_id: app?.user_id ?? null, bot_dm: botDm }, user };
+}
+
+// What a person has to do before Slack sends user_dm / user_mention, or null when nothing.
+function personStep(user) {
+  if (!user?.user_id) {
+    const refused = user?.error ? ` (the connected user token was refused: ${user.error})` : "";
+    return `Connect Slack (user token) in WorkMux with the scopes ${USER_SCOPES.join(", ")}${refused}, then attach the plugin to the bot again so it subscribes the user events (user_dm, user_mention).`;
+  }
+  const missing = missingUserScopes(user.scopes);
+  return missing?.length ? `Reconnect Slack (user token) in WorkMux and grant the missing scopes ${missing.join(", ")}; until then the person's DMs and mentions do not reach the bot.` : null;
 }
 
 function checkUrl(url) {
@@ -208,15 +296,17 @@ function checkUrl(url) {
   return url;
 }
 
-const subscribeSteps = (url, botEvents) => [
-  "Open https://api.slack.com/apps and pick the Slack app this plugin uses (the one whose bot token WorkMux has).",
-  "Event Subscriptions → turn on Enable Events.",
-  `Request URL: paste ${url} — Slack checks it right away and WorkMux answers the check itself.`,
-  `Subscribe to bot events → add ${botEvents.join(", ")} → Save Changes.`,
-  "If Slack asks to reinstall the app (new scopes), reinstall it to the workspace.",
-  "Basic Information → App Credentials → copy the Signing Secret into WorkMux as the plugin password SLACK_SIGNING_SECRET, if it is not set yet.",
-  "Invite the app to the channels it should hear (/invite @app); it gets no message events from other channels.",
-];
+const subscribeSteps = (url, botEvents, userEvents) =>
+  [
+    "Open https://api.slack.com/apps and pick the Slack app this plugin uses (the one whose bot token WorkMux has).",
+    "Event Subscriptions → turn on Enable Events.",
+    `Request URL: paste ${url} — Slack checks it right away and WorkMux answers the check itself.`,
+    botEvents.length && `Subscribe to bot events → add ${botEvents.join(", ")} → Save Changes.`,
+    userEvents.length && `Subscribe to events on behalf of users → add ${userEvents.join(", ")} → Save Changes; OAuth & Permissions → User Token Scopes must have ${USER_SCOPES.join(", ")} and Bot Token Scopes ${BOT_DM_SCOPE}.`,
+    "If Slack asks to reinstall the app (new scopes), reinstall it to the workspace.",
+    "Basic Information → App Credentials → copy the Signing Secret into WorkMux as the plugin password SLACK_SIGNING_SECRET, if it is not set yet.",
+    "Invite the app to the channels where it should hear @app mentions (/invite @app).",
+  ].filter(Boolean);
 
 const unsubscribeSteps = (url) => [
   `Open https://api.slack.com/apps → the Slack app → Event Subscriptions → turn off Enable Events${typeof url === "string" ? ` (or replace the Request URL ${url})` : ""} → Save Changes.`,
@@ -234,36 +324,52 @@ async function exportManifest(config) {
 
 const updateManifest = (config, manifest) => slackCall("apps.manifest.update", { app_id: config.appId, manifest: JSON.stringify(manifest) }, config.token);
 
-async function eventsSubscribe(args) {
+async function eventsSubscribe(args, extra) {
   const url = checkUrl(args.url);
-  const botEvents = botEventsOf(args.kinds);
+  const wanted = eventsOf(args.kinds);
+  const { state, user } = await subscriptionState(extra);
+  // Without the person's id the filter cannot tell their mentions and own messages, so no user events then.
+  const userEvents = state.user_id ? wanted.user : [];
+  const person = wanted.user.length ? personStep(user) : null;
   const config = configAuth();
   if (!config) {
     return {
       registered: false,
-      steps: subscribeSteps(url, botEvents),
-      note: "Slack has no API to turn on Event Subscriptions with a bot token. A person has to paste the URL into the Slack app once, or set SLACK_APP_CONFIG_TOKEN and SLACK_APP_ID so the plugin does it.",
+      steps: [...subscribeSteps(url, wanted.bot, userEvents), person].filter(Boolean),
+      note: `Slack has no API to turn on Event Subscriptions with a bot token. A person has to paste the URL into the Slack app once, or set SLACK_APP_CONFIG_TOKEN and SLACK_APP_ID so the plugin does it.${person ? ` ${person}` : ""}`,
+      state,
     };
   }
   try {
     const manifest = await exportManifest(config);
     manifest.settings ??= {};
     const current = manifest.settings.event_subscriptions || {};
-    const events = [...new Set([...(current.bot_events || []), ...botEvents])];
-    manifest.settings.event_subscriptions = { ...current, request_url: url, bot_events: events };
+    const botEvents = union(current.bot_events, wanted.bot);
+    const allUserEvents = union(current.user_events, userEvents);
+    manifest.settings.event_subscriptions = { ...current, request_url: url, bot_events: botEvents };
+    if (allUserEvents.length) manifest.settings.event_subscriptions.user_events = allUserEvents;
     manifest.oauth_config ??= {};
-    manifest.oauth_config.scopes ??= {};
-    manifest.oauth_config.scopes.bot = [...new Set([...(manifest.oauth_config.scopes.bot || []), ...events.map((e) => EVENT_SCOPES[e]).filter(Boolean)])];
+    const scopes = (manifest.oauth_config.scopes ??= {});
+    scopes.bot = union(scopes.bot, botEvents.map((e) => EVENT_SCOPES[e]), allUserEvents.length && BOT_DM_SCOPE);
+    if (allUserEvents.length) scopes.user = union(scopes.user, USER_SCOPES);
     const updated = await updateManifest(config, manifest);
-    log(`events_subscribe: app ${config.appId} subscribed to ${events.join(", ")}`);
+    const subscribed = [botEvents.length && `bot events ${botEvents.join(", ")}`, allUserEvents.length && `user events ${allUserEvents.join(", ")}`].filter(Boolean).join(" and ");
+    log(`events_subscribe: app ${config.appId} subscribed to ${subscribed}${state.user_id ? ` for user ${state.user_id}` : ""}`);
     return {
       registered: true,
       subscription: config.appId,
-      note: `Subscribed app ${config.appId} to ${events.join(", ")}.${updated.permissions_updated ? " The app got new scopes: reinstall it to the workspace (api.slack.com/apps → Install App), otherwise Slack sends no events." : ""}`,
+      ...(person && { steps: [person] }),
+      note: `Subscribed app ${config.appId} to ${subscribed}.${updated.permissions_updated ? " The app got new scopes: reinstall it to the workspace (api.slack.com/apps → Install App), otherwise Slack sends no events." : ""}${person ? ` ${person}` : ""}`,
+      state,
     };
   } catch (err) {
     log(`events_subscribe: app ${config.appId} not updated: ${err instanceof SlackError ? err.code : err.message}`);
-    return { registered: false, steps: subscribeSteps(url, botEvents), note: `Automatic registration failed: ${configFailure(err)}. Do the steps instead.` };
+    return {
+      registered: false,
+      steps: [...subscribeSteps(url, wanted.bot, userEvents), person].filter(Boolean),
+      note: `Automatic registration failed: ${configFailure(err)}. Do the steps instead.`,
+      state,
+    };
   }
 }
 
@@ -289,21 +395,28 @@ async function eventsUnsubscribe(args) {
 // MCP tools
 
 const INSTRUCTIONS = [
-  "Slack through the Slack Web API, acting as the app's bot.",
-  "auth_status shows the workspace and the bot's own user_id; list_channels and list_users give the ids the other tools take.",
+  "Slack through the Slack Web API, as the connected person (as: \"user\", the default with a user token) or as the app's bot (as: \"app\").",
+  "auth_status shows the workspace and both identities; list_channels and list_users give the ids the other tools take.",
   "send_message posts (thread_ts replies in a thread), read_channel and read_thread read, add_reaction reacts, search needs a user token.",
-  "Answer a Slack event in its thread: send_message with channel and thread_ts from the event line; never answer your own or other bots' messages.",
+  "As the person, write only what they asked for or what their instructions in your memory cover; before the first message as them into a conversation they did not name, ask them in WorkMux.",
+  "Answer a Slack event in its thread: send_message with channel and thread_ts from the event line; never answer the bot's own or other bots' messages.",
+  "user_dm and user_mention are for the person: answer as: \"user\" only what they asked for, otherwise tell them in WorkMux. Answer message, app_mention and reaction_added as: \"app\".",
   "events_subscribe and events_unsubscribe are called by WorkMux, not by bots.",
 ].join("\n");
 
 const channelProp = { type: "string", description: "Channel id (C…, G… or D…), not the name; list_channels shows them" };
 const cursorProp = { type: "string", description: "next_cursor of the previous page" };
+const asProp = {
+  type: "string",
+  enum: ["user", "app"],
+  description: "user: as the connected person (their name, every conversation they are in; default when a user token is connected); app: as the app's bot (default otherwise)",
+};
 
 const TOOLS = [
   {
     name: "send_message",
     title: "Send a Slack message",
-    description: "Post a message to a channel or DM (chat.postMessage), or reply in a thread with thread_ts. Text is Slack mrkdwn: *bold*, _italic_, `code`, <@U123> mentions, <https://example.com|label> links. Returns {channel, ts, thread_ts}; pass thread_ts to reply in the same thread.",
+    description: "Post a message to a channel or DM (chat.postMessage), or reply in a thread with thread_ts. Text is Slack mrkdwn: *bold*, _italic_, `code`, <@U123> mentions, <https://example.com|label> links. Posts as the connected person by default when a user token is connected, as the app with as: \"app\". Returns {channel, ts, thread_ts, as}; pass thread_ts to reply in the same thread.",
     inputSchema: {
       type: "object",
       additionalProperties: false,
@@ -313,6 +426,7 @@ const TOOLS = [
         text: { type: "string", description: "Message text (mrkdwn)" },
         thread_ts: { type: "string", description: "ts of the thread's first message to reply in that thread" },
         reply_broadcast: { type: "boolean", description: "With thread_ts: also show the reply in the channel" },
+        as: asProp,
       },
     },
     annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: true },
@@ -331,6 +445,7 @@ const TOOLS = [
         cursor: cursorProp,
         oldest: { type: "string", description: "Only messages after this ts" },
         latest: { type: "string", description: "Only messages before this ts" },
+        as: asProp,
       },
     },
     annotations: { readOnlyHint: true, openWorldHint: true },
@@ -348,6 +463,7 @@ const TOOLS = [
         thread_ts: { type: "string", description: "ts of the thread's first message" },
         limit: { type: "integer", minimum: 1, maximum: 200, description: "Messages per page (default 100)" },
         cursor: cursorProp,
+        as: asProp,
       },
     },
     annotations: { readOnlyHint: true, openWorldHint: true },
@@ -355,15 +471,16 @@ const TOOLS = [
   {
     name: "list_channels",
     title: "List Slack channels",
-    description: "Channels the app can see (conversations.list): id, name, is_private, is_member, num_members. The app reads and gets events only where is_member is true.",
+    description: "Channels the identity can see (conversations.list): id, name, is_private, is_member, num_members; as the person also their DMs and group DMs. The identity reads only where is_member is true.",
     inputSchema: {
       type: "object",
       additionalProperties: false,
       properties: {
-        types: { type: "string", description: "Comma-separated: public_channel, private_channel, mpim, im (default public_channel,private_channel)" },
+        types: { type: "string", description: "Comma-separated: public_channel, private_channel, mpim, im (default public_channel,private_channel; as the person all four)" },
         exclude_archived: { type: "boolean", description: "Leave archived channels out (default true)" },
         limit: { type: "integer", minimum: 1, maximum: 1000, description: "Channels per page (default 200)" },
         cursor: cursorProp,
+        as: asProp,
       },
     },
     annotations: { readOnlyHint: true, openWorldHint: true },
@@ -402,7 +519,7 @@ const TOOLS = [
   {
     name: "add_reaction",
     title: "React to a Slack message",
-    description: "Add an emoji reaction to a message (reactions.add). An existing reaction of the app counts as success.",
+    description: "Add an emoji reaction to a message (reactions.add), as the connected person by default when a user token is connected, as the app with as: \"app\". An existing reaction of the same identity counts as success.",
     inputSchema: {
       type: "object",
       additionalProperties: false,
@@ -411,6 +528,7 @@ const TOOLS = [
         channel: channelProp,
         timestamp: { type: "string", description: "ts of the message" },
         name: { type: "string", description: "Emoji name without colons, e.g. eyes, white_check_mark" },
+        as: asProp,
       },
     },
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: true },
@@ -418,20 +536,20 @@ const TOOLS = [
   {
     name: "auth_status",
     title: "Which Slack identity is used",
-    description: "The workspace, the bot's own user_id and bot_id (auth.test) and which tokens are available (never their values). Without a token it explains how to connect Slack.",
+    description: "The workspace and both identities (auth.test): app {user_id, bot_id} of the app's bot and user {user_id, scopes, missing_scopes} of the connected person, default_as and which tokens are available (never their values). Without a token it explains how to connect Slack.",
     inputSchema: { type: "object", additionalProperties: false, properties: {} },
     annotations: { readOnlyHint: true, openWorldHint: true },
   },
   {
     name: "events_subscribe",
     title: "Register the event webhook (WorkMux)",
-    description: "Called by WorkMux, not by bots: points the Slack app's Event Subscriptions at the webhook url. With SLACK_APP_CONFIG_TOKEN and SLACK_APP_ID it edits the app manifest and returns {registered: true, subscription}; otherwise {registered: false, steps} for a person.",
+    description: "Called by WorkMux, not by bots: points the Slack app's Event Subscriptions (bot events, and user events of the connected person) at the webhook url. With SLACK_APP_CONFIG_TOKEN and SLACK_APP_ID it edits the app manifest and returns {registered: true, subscription}; otherwise {registered: false, steps} for a person. Always returns state {user_id, bot_user_id, bot_dm} for the event filter.",
     inputSchema: {
       type: "object",
       required: ["url"],
       properties: {
         url: { type: "string", description: "https:// webhook URL of WorkMux" },
-        kinds: { type: "array", items: { type: ["string", "object"] }, description: "Event kinds from the manifest (app_mention, message, reaction_added); default all" },
+        kinds: { type: "array", items: { type: ["string", "object"] }, description: "Event kinds from the manifest (app_mention, message, reaction_added, user_dm, user_mention); default all" },
       },
     },
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: true },
@@ -460,38 +578,39 @@ async function callTool(name, a, extra) {
   if (name === "send_message") {
     const channel = requireString(args, "channel");
     const text = requireString(args, "text");
-    const r = await slackCall("chat.postMessage", { channel, text, thread_ts: args.thread_ts, reply_broadcast: args.thread_ts ? args.reply_broadcast : undefined }, needBot(extra), { json: true });
-    return textResult({ channel: r.channel, ts: r.ts, thread_ts: args.thread_ts || r.ts });
+    const auth = pickAuth(extra, args.as);
+    const r = await slackCall("chat.postMessage", { channel, text, thread_ts: args.thread_ts, reply_broadcast: args.thread_ts ? args.reply_broadcast : undefined }, auth.token, { json: true });
+    return textResult({ channel: r.channel, ts: r.ts, thread_ts: args.thread_ts || r.ts, as: auth.as });
   }
   if (name === "read_channel") {
     const channel = requireString(args, "channel");
-    const r = await slackCall("conversations.history", { channel, limit: clamp(args.limit, 50, 200), cursor: args.cursor, oldest: args.oldest, latest: args.latest }, needBot(extra));
+    const r = await slackCall("conversations.history", { channel, limit: clamp(args.limit, 50, 200), cursor: args.cursor, oldest: args.oldest, latest: args.latest }, pickAuth(extra, args.as).token);
     return textResult({ channel, messages: r.messages.map(message), has_more: r.has_more, next_cursor: nextCursor(r) });
   }
   if (name === "read_thread") {
     const channel = requireString(args, "channel");
     const ts = requireString(args, "thread_ts");
-    const r = await slackCall("conversations.replies", { channel, ts, limit: clamp(args.limit, 100, 200), cursor: args.cursor }, needBot(extra));
+    const r = await slackCall("conversations.replies", { channel, ts, limit: clamp(args.limit, 100, 200), cursor: args.cursor }, pickAuth(extra, args.as).token);
     return textResult({ channel, thread_ts: ts, messages: r.messages.map(message), has_more: r.has_more, next_cursor: nextCursor(r) });
   }
   if (name === "list_channels") {
-    const r = await slackCall(
-      "conversations.list",
-      { types: args.types || "public_channel,private_channel", exclude_archived: args.exclude_archived ?? true, limit: clamp(args.limit, 200, 1000), cursor: args.cursor },
-      needBot(extra),
-    );
+    const auth = pickAuth(extra, args.as);
+    const types = args.types || (auth.as === "user" ? "public_channel,private_channel,mpim,im" : "public_channel,private_channel");
+    const r = await slackCall("conversations.list", { types, exclude_archived: args.exclude_archived ?? true, limit: clamp(args.limit, 200, 1000), cursor: args.cursor }, auth.token);
     const channels = r.channels.map((c) => ({ id: c.id, name: c.name, user: c.user, is_private: c.is_private, is_member: c.is_member, is_archived: c.is_archived || undefined, num_members: c.num_members }));
     return textResult({ channels, next_cursor: nextCursor(r) });
   }
   if (name === "list_users") {
-    const r = await slackCall("users.list", { limit: clamp(args.limit, 200, 1000), cursor: args.cursor }, needBot(extra));
+    const auth = botAuth(extra) || personAuth(extra);
+    if (!auth) throw new ToolError(NO_AUTH_TEXT);
+    const r = await slackCall("users.list", { limit: clamp(args.limit, 200, 1000), cursor: args.cursor }, auth.token);
     const users = r.members.map((u) => ({ id: u.id, name: u.name, real_name: u.real_name || u.profile?.real_name, is_bot: u.is_bot, deleted: u.deleted }));
     return textResult({ users, next_cursor: nextCursor(r) });
   }
   if (name === "search") {
     const query = requireString(args, "query");
-    const auth = userAuth(extra);
-    if (!auth || auth.token.startsWith("xoxb-")) throw new ToolError(NO_SEARCH_TEXT);
+    const auth = personAuth(extra);
+    if (!auth) throw new ToolError(NO_SEARCH_TEXT);
     const r = await slackCall("search.messages", { query, count: clamp(args.count, 20, 100), page: args.page, sort: args.sort }, auth.token);
     const m = r.messages;
     const matches = m.matches.map((x) => ({ channel: x.channel?.id, channel_name: x.channel?.name, ts: x.ts, user: x.user, username: x.username, text: x.text, permalink: x.permalink }));
@@ -501,21 +620,37 @@ async function callTool(name, a, extra) {
     const channel = requireString(args, "channel");
     const timestamp = requireString(args, "timestamp");
     const emoji = requireString(args, "name").replace(/^:|:$/g, "");
+    const auth = pickAuth(extra, args.as);
     try {
-      await slackCall("reactions.add", { channel, timestamp, name: emoji }, needBot(extra), { json: true });
+      await slackCall("reactions.add", { channel, timestamp, name: emoji }, auth.token, { json: true });
     } catch (err) {
       if (!(err instanceof SlackError && err.code === "already_reacted")) throw err;
     }
-    return textResult({ ok: true, channel, timestamp, name: emoji });
+    return textResult({ ok: true, channel, timestamp, name: emoji, as: auth.as });
   }
   if (name === "auth_status") {
-    const auth = botAuth(extra);
-    const available = { user_token: Boolean(userAuth(extra)), app_config_token: Boolean(configAuth()) };
-    if (!auth) return textResult({ active: "none", description: NO_AUTH_TEXT, available });
-    const r = await slackCall("auth.test", {}, auth.token);
-    return textResult({ active: auth.source, description: SOURCE_TEXT[auth.source], team: r.team, team_id: r.team_id, url: r.url, user: r.user, user_id: r.user_id, bot_id: r.bot_id, available });
+    const bot = botAuth(extra);
+    const person = personAuth(extra);
+    const available = { user_token: Boolean(person), app_config_token: Boolean(configAuth()) };
+    if (!bot && !person) return textResult({ active: "none", description: NO_AUTH_TEXT, available });
+    const [app, user] = await Promise.all([bot && whoAmI(bot.token), person && whoAmI(person.token)]);
+    const team = app?.team_id ? app : user;
+    // user_id and bot_id on the top level are the app's, as before the person's identity was added.
+    return textResult({
+      active: bot?.source ?? "none",
+      description: bot ? SOURCE_TEXT[bot.source] : 'No bot token: the tools act only as the connected person; as: "app" and the app\'s events need the Slack OAuth connection or SLACK_BOT_TOKEN.',
+      team: team?.team,
+      team_id: team?.team_id,
+      url: team?.url,
+      user_id: app?.user_id,
+      bot_id: app?.bot_id,
+      default_as: person ? "user" : "app",
+      app: app && { source: bot.source, user: app.user, user_id: app.user_id, bot_id: app.bot_id, error: app.error },
+      user: user && { source: person.source, user: user.user, user_id: user.user_id, scopes: user.scopes, missing_scopes: missingUserScopes(user.scopes), error: user.error },
+      available,
+    });
   }
-  if (name === "events_subscribe") return structuredResult(await eventsSubscribe(args));
+  if (name === "events_subscribe") return structuredResult(await eventsSubscribe(args, extra));
   if (name === "events_unsubscribe") return structuredResult(await eventsUnsubscribe(args));
   return errorResult(`Unknown tool ${name}`);
 }
