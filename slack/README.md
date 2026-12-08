@@ -163,7 +163,9 @@ The event filter reads the subscription state from `.workmux.state` of the paylo
   it; the DM with the app (`state.bot_dm`) is the exception, there the person talks to the bot;
 - keeps DMs: a bot event (`authorizations[0].is_bot`) as `message`, a user event as `user_dm`;
 - keeps a channel message only when it mentions the person (`user_mention`). A plain channel message, also in a
-  channel of the app, does not wake the bot; a mention of the app arrives as `app_mention`.
+  channel of the app, does not wake the bot; a mention of the app arrives as `app_mention`;
+- drops `user_mention` when the message mentions the app too (`<@state.bot_user_id>`), so it wakes the bot once, as
+  `app_mention`. When the app is not in that channel, Slack sends no `app_mention` and such a message wakes nothing.
 
 `dedupKey` is `team:type:channel:ts` (`team:r:channel:ts:user:reaction` for reactions) instead of `event_id`: Slack
 sends one message heard by both the app and the person as a bot event and a user event with different `event_id`s,
@@ -176,9 +178,9 @@ Slack names only one authorization per event, which can be the bot's, so the fil
 the payload; a message in a group DM with both the app and the person can arrive as `message` instead of `user_dm`.
 
 The `events` section needs WorkMux with WOR-756 deployed; an older WorkMux rejects the manifest. `user_dm` and
-`user_mention` additionally need WorkMux that keeps `state` from the `events_subscribe` result and passes it to
-`filter`, `extract` and `dedupKey` as `.workmux.state` (follow-up of WOR-971). Without it the filter drops them and
-the other kinds work as described.
+`user_mention` additionally need WorkMux with WOR-1011 deployed: it keeps `state` from the `events_subscribe` result
+(a plain object of at most 4 KB) and passes it to `filter`, `extract`, `dedupKey` and `conversationKey` as
+`.workmux.state`. Without it the filter drops them and the other kinds work as described.
 
 ## Tests
 

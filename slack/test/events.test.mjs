@@ -73,6 +73,24 @@ describe("slack event filter", () => {
     assert.equal(await dedupKey(asApp), `T123:message:C123:${TS}`);
   });
 
+  test("a mention of both the app and the person wakes the bot once, as app_mention", async () => {
+    const event = { channel: "C123", channel_type: "channel", user: "U0BOB", text: "<@U0BOT> <@U0ANNA> look" };
+    assert.equal(await line(payload(event)), null);
+    assert.equal(await line(payload(event, { asBot: true })), null);
+    const mention = payload({ ...event, type: "app_mention" }, { asBot: true });
+    assert.equal(await line(mention), `app_mention channel=C123 ts=${TS} thread_ts=${TS} user=U0BOB: <@U0BOT> <@U0ANNA> look`);
+  });
+
+  test("without bot_user_id in the state a mention of both stays user_mention", async () => {
+    const p = payload({ channel: "C789", channel_type: "channel", user: "U0BOB", text: "<@U0BOT> <@U0ANNA> look" }, { state: { user_id: "U0ANNA" } });
+    assert.match(await line(p), /^user_mention /);
+  });
+
+  test("filter and extract share one definition of the kind", () => {
+    const def = (expr) => expr.slice(0, expr.indexOf("; "));
+    assert.equal(def(events.filter), def(events.extract));
+  });
+
   test("a DM to the app wakes the bot as message, once", async () => {
     const event = { channel: "D0APP", channel_type: "im", user: "U0ANNA", text: "hello app" };
     const expected = `message channel=D0APP ts=${TS} thread_ts=${TS} user=U0ANNA: hello app`;
