@@ -1,0 +1,26 @@
+{
+  "name": "workmux-plugin-bambulab",
+  "version": "1.0.0",
+  "private": true,
+  "description": "WorkMux plugin: OrcaSlicer CLI and Bambu Lab LAN printing behind a streamable HTTP MCP endpoint",
+  "license": "MIT",
+  "type": "module",
+  "main": "server.mjs",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "start": "node server.mjs",
+    "test": "node --test test/*.test.mjs"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "1.29.0",
+    "basic-ftp": "6.2.6",
+    "fflate": "0.8.4",
+    "mqtt": "5.17.0",
+    "zod": "3.25.76"
+  },
+  "devDependencies": {
+    "aedes": "1.2.0"
+  }
+}

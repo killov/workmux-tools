@@ -1,0 +1,75 @@
+{
+  "$schema": "https://app.workmux.com/schemas/workmux-plugin.v1.json",
+  "version": 1,
+  "pluginVersion": "1.0.0",
+  "changelog": "First release: slice with OrcaSlicer 2.5.3 and Bambu Lab system profiles, print, pause/resume/stop and status over the printer's LAN mode (FTPS + MQTT).",
+  "slug": "bambulab",
+  "name": "Bambu Lab",
+  "description": "Slice 3D models (STL, 3MF, STEP, OBJ) for Bambu Lab printers with the OrcaSlicer CLI and its Bambu Lab profiles: a .gcode.3mf with a plate preview, print time and grams of filament. Sends the file to a Bambu Lab printer in the local network and starts, pauses, resumes or stops the print; reads its status, AMS trays and HMS errors. LAN mode only (FTPS + MQTT), no Bambu Cloud; the plugin must run on a Docker host in the printer's network.",
+  "instructions": "Bambu Lab 3D printing: slice a model with OrcaSlicer, then print it on the user's Bambu Lab printer in the local network. Tools: slice, printer_status, print, print_control, print_status.\n\n1. Bring the model into /work with plugin_upload_file (STL, 3MF, STEP or OBJ; an STL exported by SolidCraft works too).\n2. slice {\"path\":\"/work/part.stl\"} plus what the user asked for: printer_model (X1C, P1S, A1, A1 mini, H2D…; default the BAMBU_PRINTER_MODEL secret, else X1C), nozzle, filament (e.g. \"Bambu PLA Basic\", \"Bambu PETG HF\"), layer_height, infill, supports (none/normal/tree), brim, bed_type, copies. Show the user the preview PNG, the estimated time and the grams, and hand over the .gcode.3mf and the PNG with plugin_download_file when they want them. An error lists the valid models or filaments.\n3. Before printing call printer_status: check the state is IDLE or FINISH and find the AMS tray with the material and color the user wants (its ams_mapping_index). Then ALWAYS ask the user and wait for a yes: printing uses filament and moves the machine, and the build plate must be empty. Only after they agree call print {\"path\":\"/work/part.gcode.3mf\",\"confirm\":true,\"ams_mapping\":[<tray index>]} (use_ams false prints from the external spool). Never pass confirm: true on your own.\n4. Follow the print with print_status (progress, remaining minutes, layer, errors). Use print_control pause/resume/stop only when the user asks; stop needs confirm: true.\n5. When a printer tool returns an error (secrets not set, printer unreachable, wrong access code, Developer Mode off), pass its text with the steps to the user; do not retry in a loop.\n6. Slicing works without a printer. The container and /work are deleted after the conversation is idle: download the files the user needs.",
+  "build": {
+    "dockerfile": "Dockerfile",
+    "context": "."
+  },
+  "mcp": {
+    "port": 8080,
+    "path": "/mcp"
+  },
+  "resources": {
+    "memoryMb": 2048,
+    "cpus": 2
+  },
+  "idleMinutes": 30,
+  "secrets": [
+    {
+      "env": "BAMBU_PRINTER_IP",
+      "description": "IP address of the printer in the local network (printer screen: Settings → Network / WLAN). Needed for the printer tools, not for slice.",
+      "required": false
+    },
+    {
+      "env": "BAMBU_SERIAL",
+      "description": "Serial number of the printer (printer screen: Settings → Device).",
+      "required": false
+    },
+    {
+      "env": "BAMBU_ACCESS_CODE",
+      "description": "LAN access code of the printer (shown next to LAN Only mode on the printer screen; it changes when LAN Only is switched).",
+      "required": false
+    },
+    {
+      "env": "BAMBU_PRINTER_MODEL",
+      "description": "Default printer model for slice, e.g. X1C, X1E, P1S, P1P, P2S, A1, A1 mini, H2D, H2S.",
+      "required": false
+    }
+  ],
+  "files": {
+    "accepts": [
+      {
+        "type": "stl",
+        "description": "Model to slice"
+      },
+      {
+        "type": "3mf",
+        "description": "Model or project to slice, or a sliced .gcode.3mf to print"
+      },
+      {
+        "type": "step",
+        "description": "CAD model to slice"
+      },
+      {
+        "type": "obj",
+        "description": "Mesh to slice"
+      }
+    ],
+    "returns": [
+      {
+        "type": "3mf",
+        "description": "Sliced .gcode.3mf for the Bambu Lab printer"
+      },
+      {
+        "type": "png",
+        "description": "Preview of the sliced plate"
+      }
+    ]
+  }
+}
