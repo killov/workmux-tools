@@ -57,7 +57,7 @@ RUN set -eux; \
 
 WORKDIR /app
 COPY --from=deps /app/node_modules ./node_modules
-COPY package.json server.mjs ./
+COPY package.json server.mjs lib.mjs ./
 
 RUN mkdir -p /work && chown node:node /work
 ENV NODE_ENV=production \

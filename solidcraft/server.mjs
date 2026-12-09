@@ -80,7 +80,7 @@ class PathError extends Error {}
 
 function isInside(dir, p) {
   const rel = path.relative(dir, p);
-  return rel === "" || (!rel.startsWith("..") && !path.isAbsolute(rel));
+  return rel === "" || !(rel === ".." || rel.startsWith(".." + path.sep) || path.isAbsolute(rel));
 }
 
 // Resolve a user path against WORK_DIR and make sure it (and any symlink on the way) stays inside.

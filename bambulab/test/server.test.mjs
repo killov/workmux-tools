@@ -114,6 +114,8 @@ describe("bambulab plugin without a printer", () => {
 
   test("slice refuses paths outside /work and missing files", async () => {
     assert.match(text(await call(plugin, "slice", { path: "/etc/passwd" })), /outside/);
+    assert.match(text(await call(plugin, "slice", { path: "../etc/passwd" })), /outside/);
+    assert.match(text(await call(plugin, "slice", { path: "..foo.stl" })), /does not exist/);
     assert.match(text(await call(plugin, "slice", { path: "missing.stl" })), /does not exist/);
   });
 });

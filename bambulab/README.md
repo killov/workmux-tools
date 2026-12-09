@@ -79,6 +79,8 @@ own messages.
   be inserted and have space.
 - Not covered: camera and timelapse download, listing or deleting files on the printer, calibration, editing AMS
   slots, custom or imported slicer profiles.
+- Printing on a real printer has not been verified yet. The LAN protocol (FTPS + MQTT) is tested against a mock
+  printer (`test/mock-printer.mjs`) only.
 - The Dockerfile pins OrcaSlicer's AppImages for amd64 and arm64. The image is large (OrcaSlicer needs GTK, WebKit
   and Mesa even headless) and slicing wants the 2 GB of memory the manifest asks for.
 

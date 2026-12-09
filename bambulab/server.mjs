@@ -25,6 +25,8 @@ import { Client as FtpClient } from "basic-ftp";
 import { unzipSync, zipSync } from "fflate";
 import mqtt from "mqtt";
 
+import { abortable, hhmm, isInside } from "./lib.mjs";
+
 // ---------------------------------------------------------------------------------------------
 // Configuration
 
@@ -67,11 +69,6 @@ const log = (...args) => console.error(new Date().toISOString(), ...args);
 // Paths
 
 class ToolError extends Error {}
-
-function isInside(dir, p) {
-  const rel = path.relative(dir, p);
-  return rel === "" || (!rel.startsWith("..") && !path.isAbsolute(rel));
-}
 
 function resolveInWork(value, what) {
   if (typeof value !== "string" || value.trim() === "") throw new ToolError(`${what} needs a path inside ${WORK_DIR}`);
@@ -278,8 +275,6 @@ function parseSliceInfo(xml) {
   }
   return plates;
 }
-
-const hhmm = (s) => `${Math.floor(s / 3600)}:${String(Math.round((s % 3600) / 60)).padStart(2, "0")}`;
 
 // The entries of a .gcode.3mf; only the small metadata and the plate previews are decompressed.
 function open3mf(file) {
@@ -568,9 +563,7 @@ async function withPrinter(fn, signal) {
   });
   openClients.add(client);
   try {
-    await new Promise((resolve, reject) => {
-      const onAbort = () => reject(new ToolError("cancelled"));
-      signal?.addEventListener("abort", onAbort, { once: true });
+    await abortable(signal, () => new ToolError("cancelled"), (resolve, reject) => {
       client.once("connect", resolve);
       // `on`, not `once`: a later error without a listener would crash the process.
       client.on("error", (err) => {
