@@ -1,0 +1,82 @@
+{
+  "$schema": "https://app.workmux.com/schemas/workmux-plugin.v1.json",
+  "version": 1,
+  "pluginVersion": "1.0.0",
+  "changelog": "First release: headless Blender 4.5.17 LTS with bpy scripts, scene statistics, PNG previews (workbench, EEVEE, Cycles), GLB/FBX/OBJ/STL/USD export, import, decimate and Smart UV Project; Cycles on an NVIDIA GPU when the machine has one.",
+  "slug": "blendercraft",
+  "name": "BlenderCraft",
+  "description": "Headless Blender for game 3D models: build and edit low-poly models with bpy scripts (modeling, UV unwrapping, materials, armatures and animation), read polycount, materials, UV layers and rigs, render PNG previews, decimate, Smart UV Project, import GLB/FBX/OBJ/STL and export GLB, FBX, OBJ, STL or USD. Cycles renders on an NVIDIA GPU when the machine has one, otherwise on the CPU.",
+  "instructions": "Blender runs headless in your own container; every file lives in /work and every call starts Blender anew from the .blend you pass.\n\n1. An existing model: upload it to /work with plugin_upload_file and call import {\"path\":\"/work/model.glb\"} (GLB, glTF, FBX, OBJ, STL); it creates /work/model.blend.\n2. Model with run_script {\"script\":\"...\",\"save\":\"/work/<name>.blend\"}: Python with bpy, bmesh, mathutils and math imported, working directory /work. Without blend it starts from an empty scene (no default cube, camera or light); with blend it opens that file. Save after every stage (save: true writes back into blend); a failing script returns the error with its traceback and saves nothing. Keep scripts short and print what you want to check.\n3. scene_info {\"blend\":\"/work/<name>.blend\"}: check triangles per object and in total against the game's budget (a prop ~500-5k, a character ~10-30k), the size in metres (bounds), materials, UV layers, armature bones and actions. Over budget: decimate {\"blend\":...,\"target_triangles\":N} (or ratio).\n4. No UV layer, or a new shape: smart_uv_unwrap {\"blend\":...}.\n5. render_preview {\"blend\":...,\"views\":[\"iso\",\"front\"]} writes /work/<name>-<view>.png (512 px, workbench by default; engine cycles for a material look). Download the PNGs and look at them before going on.\n6. export {\"blend\":...,\"format\":\"glb\",\"path\":\"/work/<name>.glb\"}; FBX for Unity/Unreal with a rig (options {\"add_leaf_bones\":false}), also obj, stl, usd. Modifiers are applied in the export.\n7. Hand over: plugin_download_file the GLB and give it to artifact_media_write (a media page with a 3D preview), show the PNG previews, and download the .blend so the work can continue later.\n8. Textures: pass the GLB to the texturecraft plugin (smart materials, painting, texture sets).\n\nbpy patterns. Bevel: m=obj.modifiers.new(\"Bevel\",\"BEVEL\"); m.width=0.05; m.segments=2; bpy.ops.object.modifier_apply(modifier=\"Bevel\") with the object active. Material: mat=bpy.data.materials.new(\"Wood\"); mat.use_nodes=True; mat.node_tree.nodes[\"Principled BSDF\"].inputs[\"Base Color\"].default_value=(0.5,0.3,0.1,1); obj.data.materials.append(mat). Rig and animation: bpy.ops.object.armature_add(); bones in edit mode (arm.data.edit_bones), parent the mesh with obj.parent=arm and an Armature modifier plus vertex groups named like the bones; keyframes with pose_bone.rotation_euler=(...) and pose_bone.keyframe_insert(\"rotation_euler\", frame=1). Edit-mode operators (bpy.ops.mesh.*, bpy.ops.uv.*) need the object active: bpy.context.view_layer.objects.active=obj; bpy.ops.object.mode_set(mode=\"EDIT\"), then back to OBJECT.\n\nblender_info says where Cycles renders: GPU (CUDA/OptiX) when the machine has an NVIDIA GPU, else CPU, with a note when a GPU was requested but not found. A call that runs longer than 10 minutes is stopped: render at a lower resolution or split the script. All paths must be inside /work; relative paths resolve against /work. The container and /work are deleted after the conversation is idle, so always download the results.",
+  "build": {
+    "dockerfile": "Dockerfile",
+    "context": "."
+  },
+  "mcp": {
+    "port": 8080,
+    "path": "/mcp"
+  },
+  "resources": {
+    "memoryMb": 4096,
+    "cpus": 4,
+    "gpu": "optional"
+  },
+  "idleMinutes": 60,
+  "files": {
+    "accepts": [
+      {
+        "type": "blend",
+        "description": "Blender file to open and edit"
+      },
+      {
+        "type": "glb",
+        "description": "Binary glTF model to import"
+      },
+      {
+        "type": "gltf",
+        "description": "glTF model to import (with its .bin and images next to it)"
+      },
+      {
+        "type": "fbx",
+        "description": "FBX model to import"
+      },
+      {
+        "type": "obj",
+        "description": "OBJ mesh to import"
+      },
+      {
+        "type": "stl",
+        "description": "STL mesh to import"
+      }
+    ],
+    "returns": [
+      {
+        "type": "blend",
+        "description": "Blender file to continue editing later"
+      },
+      {
+        "type": "glb",
+        "description": "Binary glTF for game engines and 3D previews"
+      },
+      {
+        "type": "fbx",
+        "description": "FBX for Unity and Unreal, with armature and animation"
+      },
+      {
+        "type": "obj",
+        "description": "OBJ mesh"
+      },
+      {
+        "type": "stl",
+        "description": "STL mesh"
+      },
+      {
+        "type": "usd",
+        "description": "USD scene (.usd/.usdc/.usda/.usdz)"
+      },
+      {
+        "type": "png",
+        "description": "Rendered preview"
+      }
+    ]
+  }
+}

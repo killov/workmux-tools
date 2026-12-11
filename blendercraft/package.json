@@ -1,0 +1,19 @@
+{
+  "name": "workmux-plugin-blendercraft",
+  "version": "1.0.0",
+  "private": true,
+  "description": "WorkMux plugin: headless Blender for game 3D models behind a streamable HTTP MCP endpoint",
+  "license": "MIT",
+  "type": "module",
+  "main": "server.mjs",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "start": "node server.mjs",
+    "test": "node --test test/*.test.mjs && python3 -B -m unittest discover -s test"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "1.29.0"
+  }
+}
