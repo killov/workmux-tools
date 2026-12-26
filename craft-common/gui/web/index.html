@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Window</title>
+<link rel="stylesheet" href="window.css">
+<script type="module" src="window.js"></script>
+</head>
+<body>
+<header>
+  <span id="state" role="status">Connecting…</span>
+  <button id="sound" type="button" aria-pressed="false">Turn sound on</button>
+  <button id="clipboard" type="button" aria-expanded="false" aria-controls="clip">Clipboard</button>
+</header>
+<main>
+  <div id="screen"></div>
+  <section id="clip" hidden>
+    <label for="clip-text">Clipboard of the window</label>
+    <textarea id="clip-text" rows="6" spellcheck="false"></textarea>
+    <p>Text copied in the application appears here. To paste, put the text here and press Ctrl+V in the application.</p>
+  </section>
+  <section id="notice">
+    <p id="notice-text"></p>
+    <button id="start" type="button" hidden>Start again</button>
+  </section>
+</main>
+</body>
+</html>

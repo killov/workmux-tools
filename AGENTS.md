@@ -15,6 +15,10 @@ The container contract is in [README.md](README.md#the-contract) — read it bef
   a `craft.json`, e.g. `photocraft/`). Their `server.mjs`, `meminfo.c`, `package.json`, `package-lock.json` and
   `Dockerfile` are generated copies: never edit them by hand, change `craft.json` or `craft-common/` and run
   `node craft-common/sync.mjs`. The gate fails when a copy is out of sync.
+- The desktop window of a plugin (`ui` in the manifest) comes from [`craft-common/gui/`](craft-common/gui/): the `gui` key
+  of `craft.json` turns it on, a plugin with its own `server.mjs` uses a `gui.json` instead and gets only the generated
+  `gui/`. Code for the window in `craft-common/server.mjs` and `Dockerfile.in` stays between `gui:begin` and `gui:end`,
+  so plugins without a window get none of it. Names of the window contract live only in `gui/contract.mjs`.
 - `slug` = folder name. Tool names are short `snake_case`; `<slug>__<tool>` has at most 64 characters.
 - Patterns to reuse: [`solidcraft/`](solidcraft/) (wraps a stdio MCP server, confines paths to `/work`, turns inline
   images into files), [`gws/`](gws/) (wraps a CLI with a few generic tools, optional secrets, OAuth header).

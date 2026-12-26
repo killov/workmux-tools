@@ -32,16 +32,11 @@ const SCHEMAS = {
   "workmux-plugin.json": "https://app.workmux.com/schemas/workmux-plugin.v1.json",
   "workmux-tool.json": "https://app.workmux.com/schemas/workmux-tool.v1.json",
 };
-// Lokální schéma místo nasazeného: env WORKMUX_PLUGIN_SCHEMA, jinak vendorovaná kopie ze SPRINT1
-// (killov/workmuxtool), protože app.workmux.com ještě nezná `events`. todo: smazat kopii, až
-// app.workmux.com nasadí WOR-756.
-const VENDORED_PLUGIN_SCHEMA = path.join(ROOT, ".claude", "scripts", "schemas", "workmux-plugin.v1.schema.json");
-const SCHEMA_OVERRIDES = {
-  "workmux-plugin.json": process.env.WORKMUX_PLUGIN_SCHEMA || (fs.existsSync(VENDORED_PLUGIN_SCHEMA) ? VENDORED_PLUGIN_SCHEMA : null),
-};
+// Lokální schéma místo nasazeného, jen přes env WORKMUX_PLUGIN_SCHEMA.
+const SCHEMA_OVERRIDES = { "workmux-plugin.json": process.env.WORKMUX_PLUGIN_SCHEMA };
 const MAX_TOOL_NAME = 64;
 const TOOL_NAME_RE = /^[A-Za-z0-9_-]+$/;
-// Sdílený základ ArtCraft pluginů: není to plugin, jeho kopie žijí ve složkách s `craft.json` (craft-common/README.md).
+// Sdílený základ ArtCraft pluginů: není to plugin, jeho kopie žijí ve složkách s `craft.json` nebo `gui.json` (craft-common/README.md).
 const CRAFT_COMMON = "craft-common";
 
 const out = (line) => process.stdout.write(`${line}\n`);
@@ -76,8 +71,8 @@ function isPluginDir(dir) {
   return Boolean(manifestFile(dir));
 }
 
-/** ArtCraft plugin = složka s `craft.json`, generované soubory má z `craft-common/`. */
-const isCraftDir = (dir) => fs.existsSync(path.join(ROOT, dir, "craft.json"));
+/** Složka s generovanými soubory z `craft-common/`: ArtCraft plugin s `craft.json`, nebo vlastní server s oknem (`gui.json`). */
+const isCraftDir = (dir) => ["craft.json", "gui.json"].some((f) => fs.existsSync(path.join(ROOT, dir, f)));
 
 function listPluginDirs() {
   return fs

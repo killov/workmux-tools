@@ -11,8 +11,8 @@ the same bridge and the same Dockerfile with different values; this folder holds
 WorkMux builds a plugin from its own folder only (`build.context` is the plugin folder), so a plugin cannot import
 code from a sibling folder at build time, and downloading the shared code during the build would leave it unpinned.
 Each Craft plugin therefore carries a **generated copy** of the shared files, committed in git. `sync.mjs` writes
-the copies; `sync.mjs --check` (run by the plugin gate for every folder with a `craft.json`) fails when a copy
-differs from this folder.
+the copies; `sync.mjs --check` (run by the plugin gate for every folder with a `craft.json` or `gui.json`) fails when a
+copy differs from this folder.
 
 | File | Becomes in `<app>/` |
 | --- | --- |
@@ -20,7 +20,8 @@ differs from this folder.
 | `meminfo.c` | `meminfo.c` with a GENERATED header — preloaded shim that caps `MemTotal` in `/proc/meminfo` by the container's memory limit (see below) |
 | `package.json`, `package-lock.json` | identical copies (`npm ci` in the image) |
 | `Dockerfile.in` | `Dockerfile` with the `craft.json` values as `ARG` defaults (`APP`, `REPO`, `VERSION`, `SHA256_X86_64`, `SHA256_AARCH64`) and the extra apt packages |
-| `sync.mjs` | — the generator |
+| `gui/` | `gui/`, only in a plugin with a window (see [The window](#the-window)) |
+| `sync.mjs`, `blocks.mjs` | — the generator |
 
 The manifest (`workmux-plugin.json`) and the plugin's `README.md` are written by hand: description, instructions and
 file types differ per application. A change here changes the image of every Craft plugin, so it also raises
@@ -72,6 +73,7 @@ headroom follows the container's `resources.memoryMb`. Without a limit the file 
 | `argBase64Keys` | optional; argument keys under which the app also takes file bytes (DesignCraft `base64` in `place_image` and `file.place` params): refused at any depth (also in `execute` params and `batch` steps) and removed from the tools' input schemas, so files come in as paths only; in answers such a key that does not hold file bytes stays plain data (see below) |
 | `jsonTextKeys` | optional, needs `argBase64Keys`; string arguments holding JSON text (DesignCraft `batch` `script`, lines of `command.id {json}`), refused when they contain an `argBase64Keys` key with a string value; other text arguments may show such a key |
 | `previewTools` | optional; the app's tools that answer with an inline preview image besides `render_preview` & co. (DesignCraft `render_page`); their description tells the bot the PNG is saved into `/work` |
+| `gui` | optional; gives the plugin a window with the desktop app (FilmCraft) — see [The window](#the-window) |
 
 ## Paths
 
@@ -130,6 +132,101 @@ manifests' `idleMinutes`); a failed `initialize` leaves no child behind. Beyond 
 recently used session is closed with its unsaved document; that is logged, and its client gets HTTP 404 with a
 message telling it to initialize again and reopen its last saved file.
 
+## The window
+
+With a `gui` key in `craft.json` people can open the desktop application of the plugin from WorkMux (`ui` in the
+manifest) and work on the document the agent has open. Without an open window nothing changes: no X server, no desktop
+app, the same headless child per session.
+
+### How it works
+
+| File in `gui/` | What it does |
+| --- | --- |
+| `contract.mjs` | the contract with WorkMux: paths, headers, who may open the window and who may only watch |
+| `manager.mjs` | opens and closes the window, swaps the engine under a session, crash, several sessions |
+| `documents.mjs` | copies the document from one engine to the other under its own path |
+| `desktop.mjs` | the processes: Xvnc, openbox, PulseAudio, the application, a proxy that blocks its update check |
+| `web.mjs`, `rfb.mjs`, `web/` | HTTP and WebSockets on `ui.port`, the input filter for viewers, the page (noVNC) |
+| `install.sh`, `conf/` | Debian packages and configuration for the image |
+
+- **Open.** The manager waits until no call and no job runs, copies the document, starts the application with it, starts
+  `<app>-cli mcp` in bridge mode against it, checks that it shows the document and puts that CLI under the session. The
+  `Mcp-Session-Id` stays. When a step fails, the session keeps its headless engine and the page shows the reason.
+- **Close.** The same way back. An unsaved document keeps its path: the engine reads the state from that path while the
+  original file waits next to it, then the original returns by rename, unchanged. A journal (`swap.json`) puts it back
+  when the plugin is killed in between. The undo history does not move.
+- **Calls while the window is open.** The bot has the same tools. An open dialog refuses a call at once instead of
+  letting it wait; commands that would discard a person's unsaved work are refused; when the person changed the document,
+  the next result says so. These notes are text in the tool result, independent of the platform.
+- **Crash.** A copy is taken 2 s after the last input or call and every 10 s during constant work. When the application
+  ends, the session continues headless from it, the log and the next result say how old it was.
+- **Several sessions.** The window shows the session that worked last. It stays where it is while a person was active in
+  the last 5 minutes or has unsaved work there. A window without a session is taken over by the first new one; unsaved
+  work that no session can take is saved as `/work/<name>-window-<time>.<extension>`.
+- **Input.** Everybody whose role is not the full one only watches: `rfb.mjs` drops keys, mouse, clipboard and resizing
+  on the server. Every request and WebSocket needs the token.
+- A window nobody looks at closes after `SESSION_IDLE_MINUTES`.
+
+**The contract is not confirmed yet.** The manifest schema documents the paths, the port and the name of the token
+header. How the plugin learns the token, what protects open and close, and the role header are `UNCONFIRMED` in
+`contract.mjs`. Until they are filled in, `open` answers 503 and the window does not open. `CRAFT_GUI_CONTRACT` (JSON with
+`uiToken`, `callHeader`, `callSecret`, `roleHeader`, `fullRole`) fills them for tests:
+
+```bash
+docker run --rm -p 8080:8080 -p 8081:8081 -e CRAFT_GUI_CONTRACT='{"uiToken":"t","callHeader":"x-test-call",
+  "callSecret":"s","roleHeader":"x-test-role","fullRole":"edit"}' workmux-plugin-filmcraft
+curl -X POST -H 'x-test-call: s' http://localhost:8080/workmux/ui/open
+```
+
+The page then needs a proxy that adds `x-workmux-ui-token: t` and `x-test-role: edit` to every request.
+
+### The `gui` key
+
+[`filmcraft/craft.json`](../filmcraft/craft.json) is a complete example. `sync.mjs` checks the keys.
+
+| Key | Meaning |
+| --- | --- |
+| `port` | `ui.port` of the manifest |
+| `command`, `args` | the desktop program and its arguments; `{port}` is the control port on 127.0.0.1 |
+| `emptyArgs`, `openArgs` | further arguments to start with an empty document, or with the saved file `{path}` |
+| `recovery` | how to start with an unsaved document: files the application offers for recovery after a crash. `dir` (in the window's `HOME`; its parent is emptied first), the names `snapshot` and `session`, the `content` of the session file (`{path}`, `{name}`, `{time}`, `{bytes}`) and the arguments `args` |
+| `bridge` | `args` of `<app>-cli mcp` that connect it to the application (the switch and the form of the address differ: `--bridge 127.0.0.1:{port}`, `--connect …`, `--attach {port}`) and `tokenEnv`, the variable both sides read the control token from |
+| `extension` | of the document files |
+| `calls` | tool calls (`name`, `arguments`) for `inspect`, `saveCopy` (`{path}`), `open` (`{path}`), `openAsNew` (`{path}`, `{name}`; a document without a path), `jobs` (a list), `ui` and `dismiss` (closes a dialog) |
+| `state` | where the answer of `inspect` has `path`, `name`, `revision` and `dirty`; further keys may be added for `sameDocument` |
+| `sameDocument` | keys of `state` that must be equal after the move |
+| `untouchedRevision` | highest `revision` of a document nobody has changed |
+| `jobFinished` | key of a job that is true when it is done |
+| `dialogs`, `dialogResult` | keys in the answer of `ui` that are set while a dialog is open, and the key in the answer of a command that opened one |
+| `discardCommands` | command ids that replace the document without asking |
+| `settings` | optional; JSON files in the window's `HOME` and the values set in them before each start (no welcome dialog, no auto-save into `/work`) |
+| `blockedHosts` | optional; hosts the application cannot reach, i.e. where it looks for updates; everything else passes |
+
+### Turning it on for another plugin
+
+1. In a container with the desktop program and the packages of `gui/install.sh`, start it with its control port and find
+   the values above: the bridge switch of `<app>-cli mcp`, how it starts with a file, which recovery files it writes,
+   what `inspect` and the UI state answer with and without a dialog, which host it asks for updates.
+2. Write `gui` into `craft.json`, run `node craft-common/sync.mjs`. It adds the marked blocks to `server.mjs` and
+   `Dockerfile` and writes `gui/`.
+3. Manifest: `"ui": { "port": <gui.port>, "path": "/" }`, a minor `pluginVersion`, `changelog`, and what the bot has to
+   know in `instructions` (take FilmCraft's). Set `resources` by measurement.
+4. Try it with a person and a bot: switch in both directions with a saved, an unsaved and an unnamed document, a running
+   export, `kill -9` of the application, all file dialogs, typing with diacritics, clipboard, sound.
+
+An application whose CLI cannot connect to the desktop program, or that keeps its control token in a file, does not fit
+`gui` yet.
+
+A plugin with its own `server.mjs` (SolidCraft, BlenderCraft) puts the value of `gui` into `<plugin>/gui.json`; `sync.mjs`
+then writes only `gui/`. By hand:
+
+- `Dockerfile`: install the desktop program, run `gui/install.sh` as root, copy `gui/` and `gui.json`, `npm ci --prefix gui
+  --omit=dev`, `EXPOSE` the port (see the `gui:begin` blocks in `Dockerfile.in`);
+- `server.mjs`: `createWindow({ gui, name, cli, workDir, idleMs, env, host: { startBackend, resolveInWork, log } })`, then
+  `adopt(session)` right after a session got its `backend` (`{ client, transport }`), `handleHttp(req, res, pathname)`
+  before the MCP route, `touch()` before sessions are closed as idle or evicted, and `shutdown()` on SIGTERM (see the
+  `gui:begin` blocks in `craft-common/server.mjs`).
+
 ## New Craft plugin
 
 1. Pick the release: the newest non-prerelease on `https://github.com/storytold/<app>/releases`. Download its `.deb`
@@ -154,10 +251,14 @@ Edit the files in `craft-common/`, run `node craft-common/sync.mjs` and commit `
 regenerated files of every Craft plugin. Never edit a generated file in a plugin folder: the gate refuses it. A
 version bump of one plugin is a change of its `craft.json` followed by the same sync.
 
-The bridge tests run `server.mjs` against a fake CLI (`test/fake-cli.mjs`) and a fake `lame` (`test/fake-lame.mjs`;
-`test/` is not copied into the plugins):
+Lines between `gui:begin` and `gui:end` in `server.mjs` and `Dockerfile.in` belong to the window and are left out of
+plugins without `gui`; a change inside them, or in `gui/`, changes only the files of plugins with a window.
+
+The bridge tests run `server.mjs` against a fake CLI (`test/fake-cli.mjs`) and a fake `lame` (`test/fake-lame.mjs`), the
+window tests against a fake desktop (`test/fake-desktop.mjs`); `test/` is not copied into the plugins:
 
 ```bash
 npm ci --prefix craft-common
-node --test craft-common/test/bridge.test.mjs
+npm ci --prefix craft-common/gui
+node --test craft-common/test/bridge.test.mjs craft-common/test/window.test.mjs
 ```

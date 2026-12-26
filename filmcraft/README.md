@@ -6,7 +6,7 @@ runs its headless engine (`filmcraft-cli mcp`) in a container and exposes it to 
 MCP server. Bots see the tools as `filmcraft__<tool>`.
 
 The plugin is built from the shared Craft base in [`craft-common/`](../craft-common/): `server.mjs`, `meminfo.c`,
-`package.json`, `package-lock.json` and `Dockerfile` here are generated — edit `craft.json` or `craft-common/` and run
+`package.json`, `package-lock.json`, `Dockerfile` and `gui/` here are generated — edit `craft.json` or `craft-common/` and run
 `node craft-common/sync.mjs` instead.
 
 ## What a bot can do
@@ -50,6 +50,8 @@ is written as `<name>.webm.mp4`.
   session's `Mcp-Session-Id` maps to it. Closing the session (`DELETE`, idle timeout, SIGTERM) kills the process.
   An unknown session id gets HTTP 404 so the client re-initializes. A new session has an empty project only — the
   instructions tell the bot to save `.fcproj` files (`file.saveAs`) and reopen them with `file.open`.
+- **The window** replaces that process by one connected to the desktop app while it is open, see
+  [The window](#the-window).
 - **tools/list, tools/call and resources are forwarded** to FilmCraft (its own tool list and server instructions,
   with a WorkMux note on top). The `ui_*` tools, which drive the desktop app in bridge mode, are not listed.
 - **Paths stay in `/work`.** FilmCraft has no automation roots of its own (`"engineRoots": false` in `craft.json`),
@@ -68,11 +70,61 @@ Rendering and encoding run on the CPU, so no GPU is needed; give the plugin more
 preloaded `meminfo.c` shim caps `MemTotal` in `/proc/meminfo` by the container's memory limit
 ([details](../craft-common/README.md#working-memory-in-a-container)).
 
+## The window
+
+People can open the FilmCraft desktop app from WorkMux while the bot works. Both work on the same project: the person
+sees the bot's steps live, the bot is told when the person changed something, and after closing the bot continues
+without a window. The person has mouse, keyboard with shortcuts and diacritics, the clipboard in both directions, the
+app's file dialogs (they start in `/work`) and sound. Somebody whose role only allows watching sees and hears
+everything, their input is dropped on the server. How it works is in
+[`craft-common/`](../craft-common/README.md#the-window).
+
+**The window does not open yet**: part of its contract with WorkMux is not confirmed, and until it is, the plugin refuses
+to open it.
+
+Good to know:
+
+- Opening and closing keeps the project, its path and unsaved changes, and never writes the project file. The **undo
+  history is lost** in both directions.
+- A running export finishes first; the page says so.
+- While a person has a dialog open, the bot's calls are refused with a message. Commands that would discard a person's
+  unsaved work are refused as well.
+- `render_preview` and `render_frame` return a screenshot of the Program panel while the window is open and move the
+  playhead; `file.exportFrame` renders the clean frame.
+- FilmCraft has one project open at a time, so the window shows one session; the others go on headless.
+- When the app crashes or the person quits it, the bot continues with a copy at most about 10 s old. The copies show up
+  as "Copy of the project saved to …" in the app's status bar.
+- The app cannot reach `api.github.com` and `github.com`, so it neither offers nor installs updates; the pinned version
+  stays. Speech and voice models come from other hosts and are not blocked.
+- Its periodic auto-save into `/work/Auto-Save` is off.
+- Clipboard and sound also need the browser's permission: where direct clipboard access is refused, the Clipboard button
+  has a text field; sound starts with a click on "Turn sound on".
+
+Measured on 2026-12-26 on amd64 in a container with this manifest's limits (4 CPUs, 4 GB), no GPU, one viewer at
+1600×924:
+
+| | Version 1.0.1 | Window closed | Window open |
+| --- | --- | --- | --- |
+| Files in the image | 348 MB | 1296 MB | |
+| Server ready after start (medians of two runs of 8) | 181 / 235 ms | 222 / 225 ms | |
+| `initialize` (medians of two runs of 8) | 30 / 45 ms | 36 / 39 ms | |
+| Memory of server and engine, new session | 47–49 MB | 45–48 MB | |
+| Memory of the container, small project | | 106–124 MB | 239–251 MB |
+| CPU, idle | | 0.0 cores | 0.3 cores, also without a viewer |
+| Memory / CPU, playing 1080p30 H.264 | | | up to 1.4 GB / 2.1–3.6 cores |
+
+- Opening took 1.2–1.8 s and closing 0.4–0.6 s with a project of a few clips.
+- Playing 1080p on the CPU is not smooth: the test clip ran at about 8 frames per second. Use proxies or a lower
+  playback resolution. The memory and CPU limits of the manifest did not have to change.
+- The image grew by the desktop app (115 MB), Mesa with LLVM for software Vulkan and the libraries of `zenity`, which
+  shows the file dialogs (it depends on WebKitGTK).
+- **Not verified:** arm64 (the checksum of the arm64 package and the Debian packages exist, nothing was run) and a GPU.
+
 ## Version
 
 FilmCraft **0.20.1**, pinned in `craft.json` with the SHA-256 of the release `.deb` (amd64 and arm64); the generated
-`Dockerfile` carries them as `ARG` defaults. Only `filmcraft-cli` and its licence files are extracted from the
-package; the desktop app and its X11/Wayland/GPU libraries are not installed. To update, change `version` and both
+`Dockerfile` carries them as `ARG` defaults. `filmcraft-cli`, the desktop app `filmcraft` and the licence files are
+extracted from the package. To update, change `version` and both
 checksums in `craft.json` from the release's `SHA256SUMS.txt` (no `-rc` releases) and run `node craft-common/sync.mjs`.
 
 ## Environment
@@ -86,7 +138,10 @@ checksums in `craft.json` from the release's `SHA256SUMS.txt` (no `-rc` releases
 | `CRAFT_START_TIMEOUT_MS` | `30000` | start of a FilmCraft process |
 | `SESSION_IDLE_MINUTES` | `30` | close an MCP session after this much inactivity (the manifest's `idleMinutes`) |
 | `MAX_SESSIONS` | `4` | FilmCraft processes at once; the least recently used is closed beyond it (logged; its client gets a 404 that says so) |
-| `FILMCRAFT_*` | — | passed to `filmcraft-cli` |
+| `CRAFT_GUI_PORT` | `8081` | HTTP port of the window (`gui.port` in `craft.json`) |
+| `CRAFT_GUI_DIR` | `~/.craft-window` | working files of the window, outside `/work` |
+| `CRAFT_GUI_CONTRACT` | — | tests only, see [`craft-common/`](../craft-common/README.md#the-window) |
+| `FILMCRAFT_*` | — | passed to the headless `filmcraft-cli` |
 
 ## Run locally
 
@@ -101,4 +156,4 @@ Then point any MCP client with streamable HTTP at `http://localhost:8080/mcp`.
 ## License
 
 This wrapper is MIT (see the repository's `LICENSE`). FilmCraft itself is MIT/Apache-2.0; its licence files are in
-the image under `/usr/share/doc/filmcraft`.
+the image under `/usr/share/doc/filmcraft`. The window's page uses noVNC (MPL-2.0), unmodified, installed from npm.

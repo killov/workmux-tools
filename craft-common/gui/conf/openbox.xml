@@ -1,0 +1,7 @@
+<?xml version="1.0"?>
+<openbox_config xmlns="http://openbox.org/3.4/rc">
+  <!-- The application fills the display; its dialogs keep their size and frame. No key bindings: all keys are the application's. -->
+  <applications>
+    <application type="normal"><decor>no</decor><maximized>yes</maximized></application>
+  </applications>
+</openbox_config>

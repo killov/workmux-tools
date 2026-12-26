@@ -10,5 +10,81 @@
   "aptPackages": [],
   "hideTools": ["^ui_"],
   "callTimeoutMs": 900000,
-  "engineRoots": false
+  "engineRoots": false,
+  "gui": {
+    "port": 8081,
+    "command": "filmcraft",
+    "args": ["--control", "{port}"],
+    "emptyArgs": ["--empty", "--no-recover"],
+    "openArgs": ["--no-recover", "{path}"],
+    "recovery": {
+      "args": ["--recover"],
+      "dir": ".local/share/filmcraft/Recovery/workmux",
+      "snapshot": "snapshot.fcproj",
+      "session": "session.json",
+      "content": {
+        "pid": 0,
+        "startedUnix": "{time}",
+        "savedUnix": "{time}",
+        "revision": 1,
+        "projectName": "{name}",
+        "projectPath": "{path}",
+        "generator": "WorkMux",
+        "bytes": "{bytes}",
+        "cleanExit": false
+      }
+    },
+    "bridge": { "args": ["--bridge", "127.0.0.1:{port}"], "tokenEnv": "FILMCRAFT_CONTROL_TOKEN" },
+    "extension": "fcproj",
+    "calls": {
+      "inspect": { "name": "project_inspect", "arguments": {} },
+      "saveCopy": { "name": "command_run", "arguments": { "id": "file.saveCopy", "params": { "path": "{path}" } } },
+      "open": { "name": "command_run", "arguments": { "id": "file.open", "params": { "path": "{path}" } } },
+      "openAsNew": { "name": "command_run", "arguments": { "id": "file.newProjectFromTemplate", "params": { "template": "{path}", "name": "{name}" } } },
+      "jobs": { "name": "command_run", "arguments": { "id": "jobs.list" } },
+      "ui": { "name": "ui_inspect", "arguments": {} },
+      "dismiss": { "name": "ui_key", "arguments": { "key": "Escape" } }
+    },
+    "state": { "path": "path", "name": "name", "revision": "revision", "dirty": "dirty", "items": "root.children" },
+    "sameDocument": ["path", "items"],
+    "untouchedRevision": 1,
+    "jobFinished": "finished",
+    "dialogs": [
+      "dialog",
+      "ui.clip_dialog",
+      "ui.extras.dialog",
+      "ui.project_panel.dialog",
+      "ui.settings",
+      "ui.caption_export_format",
+      "ui.color_dialog",
+      "ui.create_proxies",
+      "ui.edit_cameras",
+      "ui.failed_link",
+      "ui.guide_dialog",
+      "ui.link_media",
+      "ui.make_offline",
+      "ui.project_manager",
+      "ui.save_preset",
+      "ui.sync_dialog",
+      "ui.text_props_dialog",
+      "ui.workspace_dialog"
+    ],
+    "dialogResult": "dialog",
+    "discardCommands": [
+      "file.newProject",
+      "file.newProjectFromTemplate",
+      "file.openDemoProject",
+      "file.closeProject",
+      "file.closeAllProjects",
+      "file.revert"
+    ],
+    "settings": {
+      ".local/share/filmcraft/preferences.json": {
+        "version": 2,
+        "general": { "atStartup": "emptyProject", "showCompatibilityIssues": false },
+        "autoSave": { "enabled": false }
+      }
+    },
+    "blockedHosts": ["api.github.com", "github.com"]
+  }
 }

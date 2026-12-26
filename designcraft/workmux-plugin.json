@@ -1,8 +1,8 @@
 {
   "$schema": "https://app.workmux.com/schemas/workmux-plugin.v1.json",
   "version": 1,
-  "pluginVersion": "1.0.0",
-  "changelog": "First release: DesignCraft 0.21.1 page layout behind the craft-common bridge.",
+  "pluginVersion": "1.0.1",
+  "changelog": "Shared craft-common base: optional desktop window (used by FilmCraft only); no change in this plugin.",
   "slug": "designcraft",
   "name": "DesignCraft",
   "description": "Headless page layout and publishing (DesignCraft from ArtCraft, open source, written in Rust; an InDesign alternative). Creates documents from presets (A4, Letter…) or opens DesignCraft projects, IDML and InDesign .indd/.indt files (converted to IDML), lays out text frames with columns, styles and threading, places images, PDF pages, Word/RTF/Markdown text and Excel tables through the same commands as the desktop app, renders page previews and exports print PDF (PDF/X-4, PDF/X-1a), PNG/JPEG pages, IDML and EPUB.",

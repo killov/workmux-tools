@@ -5,23 +5,63 @@
 //
 // WorkMux builds each plugin from its own folder only, so a Craft plugin carries its own copy of server.mjs,
 // meminfo.c, package.json and package-lock.json, and a Dockerfile rendered from Dockerfile.in with the values of its
-// craft.json. Without <dir> every root folder with a craft.json is synced. --check writes nothing and exits 1
-// when a generated file differs from what this script would write.
+// craft.json. A craft.json with `gui` also gets the window: the marked blocks of server.mjs and Dockerfile.in
+// (blocks.mjs) and a copy of gui/. A plugin with a server.mjs of its own has a gui.json instead (the value of `gui`) and
+// gets only the copy of gui/. Without <dir> every root folder with a craft.json or gui.json is synced. --check writes
+// nothing and exits 1 when a generated file differs from what this script would write.
 
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
+import { renderBlocks } from "./blocks.mjs";
+
 const COMMON = path.dirname(fileURLToPath(import.meta.url));
-const ROOT = path.dirname(COMMON);
+// The tests sync a folder of their own.
+const ROOT = process.env.CRAFT_SYNC_ROOT || path.dirname(COMMON);
 const codeHeader = (file) => `// GENERATED from craft-common/${file} by craft-common/sync.mjs — do not edit, run the sync instead.\n`;
 const DOCKERFILE_HEADER = "# GENERATED from craft-common/Dockerfile.in by craft-common/sync.mjs — do not edit, change craft.json and run the sync.\n";
 const SHA256_RE = /^[0-9a-f]{64}$/;
 
 const read = (file) => fs.readFileSync(path.join(COMMON, file), "utf8");
 
+const readJson = (dir, file) => JSON.parse(fs.readFileSync(path.join(ROOT, dir, file), "utf8"));
+
+const isText = (v) => typeof v === "string" && v !== "";
+const isTextList = (v) => Array.isArray(v) && v.every(isText);
+const isObject = (v) => Boolean(v) && typeof v === "object" && !Array.isArray(v);
+const GUI_CALLS = ["inspect", "saveCopy", "open", "openAsNew", "jobs", "ui", "dismiss"];
+const GUI_STATE = ["path", "name", "revision", "dirty"];
+// Every key of `gui` and its check; all are required except `settings` and `blockedHosts` (README, "The window").
+const GUI_KEYS = {
+  port: [(v) => Number.isInteger(v) && v > 1023 && v < 65536 && v !== 8080, "must be a port above 1023 other than 8080"],
+  command: [(v) => /^[a-z0-9][a-z0-9_-]*$/.test(v), "must be the name of the desktop program"],
+  args: [(v) => isTextList(v) && v.some((a) => a.includes("{port}")), "must be a list of arguments with {port}"],
+  emptyArgs: [isTextList, "must be a list of arguments"],
+  openArgs: [(v) => isTextList(v) && v.includes("{path}"), 'must be a list of arguments with "{path}"'],
+  recovery: [(v) => isObject(v) && isTextList(v.args) && isText(v.dir) && v.dir.includes("/") && isText(v.snapshot) && isText(v.session) && isObject(v.content), "must have args, dir (below a folder of its own), snapshot, session and content"],
+  bridge: [(v) => isObject(v) && isTextList(v.args) && v.args.some((a) => a.includes("{port}")) && /^[A-Z][A-Z0-9_]*$/.test(v.tokenEnv), "must have args with {port} and tokenEnv"],
+  extension: [(v) => /^[a-z0-9]+$/.test(v), "must be a file extension without the dot"],
+  calls: [(v) => isObject(v) && GUI_CALLS.every((c) => isText(v[c]?.name) && isObject(v[c].arguments)), `must have {name, arguments} for ${GUI_CALLS.join(", ")}`],
+  state: [(v) => isObject(v) && GUI_STATE.every((k) => isText(v[k])), `must name the keys of ${GUI_STATE.join(", ")} in the answer of inspect`],
+  sameDocument: [(v) => isTextList(v) && v.length > 0, "must be a list of keys of state"],
+  untouchedRevision: [Number.isInteger, "must be an integer"],
+  jobFinished: [isText, "must name a key of a job"],
+  dialogs: [(v) => isTextList(v) && v.length > 0, "must be a list of keys in the answer of ui"],
+  dialogResult: [isText, "must name a key"],
+  discardCommands: [isTextList, "must be a list of command ids"],
+  settings: [(v) => v === undefined || (isObject(v) && Object.values(v).every(isObject)), "must map files in HOME to JSON objects"],
+  blockedHosts: [(v) => v === undefined || isTextList(v), "must be a list of host names"],
+};
+
+function guiProblems(gui) {
+  if (!isObject(gui)) return ["gui must be an object"];
+  const problems = Object.entries(GUI_KEYS).filter(([key, [valid]]) => !valid(gui[key])).map(([key, [, message]]) => `gui.${key} ${message}`);
+  return [...problems, ...Object.keys(gui).filter((key) => !(key in GUI_KEYS)).map((key) => `gui.${key} is unknown`)];
+}
+
 function loadCraft(dir) {
-  const craft = JSON.parse(fs.readFileSync(path.join(ROOT, dir, "craft.json"), "utf8"));
+  const craft = readJson(dir, "craft.json");
   const problems = [];
   if (craft.app !== dir) problems.push(`app "${craft.app}" must equal the folder name "${dir}"`);
   if (typeof craft.name !== "string" || !craft.name) problems.push("name is missing");
@@ -50,11 +90,39 @@ function loadCraft(dir) {
   }
   if (craft.jsonTextKeys?.length && !craft.argBase64Keys?.length) problems.push("jsonTextKeys needs argBase64Keys: they name the keys refused in the JSON text");
   if ("previewTools" in craft && !(Array.isArray(craft.previewTools) && craft.previewTools.every((t) => /^[A-Za-z0-9_-]+$/.test(t)))) problems.push("previewTools must be a list of tool names");
+  if ("gui" in craft) problems.push(...guiProblems(craft.gui));
   if (problems.length) throw new Error(`${dir}/craft.json: ${problems.join("; ")}`);
   return craft;
 }
 
+function loadGui(dir) {
+  const problems = guiProblems(readJson(dir, "gui.json"));
+  if (problems.length) throw new Error(`${dir}/gui.json: ${problems.join("; ")}`);
+}
+
+// gui/ without its node_modules, relative to the plugin folder. JavaScript gets the GENERATED header.
+function guiFiles() {
+  const names = fs
+    .readdirSync(path.join(COMMON, "gui"), { recursive: true, withFileTypes: true })
+    .filter((e) => e.isFile())
+    .map((e) => path.relative(COMMON, path.join(e.parentPath, e.name)))
+    .filter((name) => !name.split(path.sep).includes("node_modules"));
+  return Object.fromEntries(names.map((name) => [name, (/\.m?js$/.test(name) ? codeHeader(name) : "") + read(name)]));
+}
+
+// Files in the plugin's gui/ that this script did not write: left over from an older gui/, or put there by hand.
+function strayGuiFiles(dir, files) {
+  const gui = path.join(ROOT, dir, "gui");
+  if (!fs.existsSync(gui)) return [];
+  return fs
+    .readdirSync(gui, { recursive: true, withFileTypes: true })
+    .filter((e) => !e.isDirectory())
+    .map((e) => path.relative(path.join(ROOT, dir), path.join(e.parentPath, e.name)))
+    .filter((name) => !name.split(path.sep).includes("node_modules") && !(name in files));
+}
+
 function render(craft) {
+  const gui = Boolean(craft.gui);
   const values = {
     APP: craft.app,
     NAME: craft.name,
@@ -63,17 +131,19 @@ function render(craft) {
     SHA256_X86_64: craft.sha256.x86_64,
     SHA256_AARCH64: craft.sha256.aarch64,
     APT_PACKAGES: ["tini", ...craft.aptPackages].join(" "),
+    ...(gui && { GUI_PORT: craft.gui.port }),
   };
-  const dockerfile = read("Dockerfile.in").replace(/\{\{(\w+)\}\}/g, (m, key) => {
+  const dockerfile = renderBlocks(read("Dockerfile.in"), gui).replace(/\{\{(\w+)\}\}/g, (m, key) => {
     if (!(key in values)) throw new Error(`Dockerfile.in: unknown placeholder ${m}`);
     return values[key];
   });
   return {
-    "server.mjs": codeHeader("server.mjs") + read("server.mjs"),
+    "server.mjs": codeHeader("server.mjs") + renderBlocks(read("server.mjs"), gui),
     "meminfo.c": codeHeader("meminfo.c") + read("meminfo.c"),
     "package.json": read("package.json"),
     "package-lock.json": read("package-lock.json"),
     Dockerfile: DOCKERFILE_HEADER + dockerfile,
+    ...(gui && guiFiles()),
   };
 }
 
@@ -83,7 +153,7 @@ let dirs = args.filter((a) => a !== "--check").map((d) => path.basename(path.res
 if (!dirs.length) {
   dirs = fs
     .readdirSync(ROOT, { withFileTypes: true })
-    .filter((e) => e.isDirectory() && fs.existsSync(path.join(ROOT, e.name, "craft.json")))
+    .filter((e) => e.isDirectory() && ["craft.json", "gui.json"].some((file) => fs.existsSync(path.join(ROOT, e.name, file))))
     .map((e) => e.name)
     .sort();
 }
@@ -92,7 +162,11 @@ let stale = 0;
 for (const dir of dirs) {
   let files;
   try {
-    files = render(loadCraft(dir));
+    if (fs.existsSync(path.join(ROOT, dir, "gui.json"))) {
+      if (fs.existsSync(path.join(ROOT, dir, "craft.json"))) throw new Error(`${dir}: put gui into craft.json, gui.json is for a plugin without one`);
+      loadGui(dir);
+      files = guiFiles();
+    } else files = render(loadCraft(dir));
   } catch (err) {
     console.error(`error: ${err.message}`);
     stale++;
@@ -106,8 +180,18 @@ for (const dir of dirs) {
       console.error(`out of sync: ${dir}/${name} (run node craft-common/sync.mjs)`);
       stale++;
     } else {
+      fs.mkdirSync(path.dirname(file), { recursive: true });
       fs.writeFileSync(file, content);
       console.log(`wrote ${dir}/${name}`);
+    }
+  }
+  for (const name of strayGuiFiles(dir, files)) {
+    if (check) {
+      console.error(`not from craft-common: ${dir}/${name} (run node craft-common/sync.mjs)`);
+      stale++;
+    } else {
+      fs.rmSync(path.join(ROOT, dir, name));
+      console.log(`removed ${dir}/${name}`);
     }
   }
 }

@@ -12,6 +12,8 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
+import { renderBlocks } from "../blocks.mjs";
+
 const COMMON = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
 const FAKE_CLI = path.join(COMMON, "test", "fake-cli.mjs");
 const FAKE_LAME = path.join(COMMON, "test", "fake-lame.mjs");
@@ -41,7 +43,8 @@ async function waitFor(check, what, ms = 5_000) {
 // A bridge in its own temp dir (server.mjs reads craft.json next to itself) with fake-cli.mjs as the engine.
 async function startBridge({ engineRoots = true, relativePaths = false, encodeMp3 = false, mcpArgs, env = {}, craft = {} } = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "fakecraft-"));
-  fs.copyFileSync(path.join(COMMON, "server.mjs"), path.join(dir, "server.mjs"));
+  // As in a plugin without a window; window.test.mjs covers the other variant.
+  fs.writeFileSync(path.join(dir, "server.mjs"), renderBlocks(fs.readFileSync(path.join(COMMON, "server.mjs"), "utf8"), false));
   fs.symlinkSync(path.join(COMMON, "node_modules"), path.join(dir, "node_modules"));
   fs.writeFileSync(path.join(dir, "craft.json"), JSON.stringify({ app: "fakecraft", name: "FakeCraft", hideTools: [], callTimeoutMs: 10_000, engineRoots, mcpArgs, relativePaths, encodeMp3, base64Formats: { png: "png" }, nonFileArgs: { set_property: ["path"] }, ...craft }));
   const work = path.join(dir, "work");
