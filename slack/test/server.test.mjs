@@ -266,7 +266,7 @@ describe("slack plugin acting as the connected person", () => {
     assert.equal(r.as, "app");
     const refused = await botOnly.callTool({ name: "send_message", arguments: { channel: "C123", text: "x", as: "user" } });
     assert.ok(refused.isError);
-    assert.match(refused.content[0].text, /Slack \(user token\).*chat:write.*im:history/);
+    assert.match(refused.content[0].text, /connect Slack in WorkMux.*chat:write.*im:history.*SLACK_USER_TOKEN/);
   });
 
   test("reads a channel and a DM the app is not in as the person", async () => {
@@ -316,6 +316,41 @@ describe("slack plugin acting as the connected person", () => {
     await narrow.close();
   });
 
+  test("a rate limited read says when to try again and offers an own app", async () => {
+    const limited = await connect(plugin.url, { "x-workmux-oauth-token": "xoxb-ratelimited-dummy", "x-workmux-slack-user-token": "xoxp-ratelimited-dummy" });
+    const reads = [
+      ["conversations.history", { name: "read_channel", arguments: { channel: "C123" } }],
+      ["conversations.replies", { name: "read_thread", arguments: { channel: "C123", thread_ts: "1700000001.000100", as: "app" } }],
+    ];
+    for (const [method, call] of reads) {
+      const before = Date.now();
+      const r = await limited.callTool(call);
+      const text = r.content[0].text;
+      assert.ok(r.isError);
+      assert.ok(text.includes(`Slack ${method} is rate limited; try again in 60 s`), text);
+      const at = Date.parse(text.match(/\(at (\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ)\)/)[1]);
+      assert.ok(at > before + 58_000 && at <= Date.now() + 60_000, text);
+      assert.match(text, /at most 15 messages.*own internal Slack app/);
+      assert.ok(!text.includes("ratelimited-dummy"));
+    }
+    await limited.close();
+  });
+
+  test("other rate limited methods give the time without the advice about an own app", async () => {
+    const limited = await connect(plugin.url, { "x-workmux-oauth-token": "xoxb-ratelimited-dummy" });
+    const r = await limited.callTool({ name: "list_users", arguments: {} });
+    assert.ok(r.isError);
+    assert.match(r.content[0].text, /^Slack users\.list is rate limited; try again in 60 s \(at \S+Z\), not sooner\.$/);
+    await limited.close();
+  });
+
+  test("a rate limit without Retry-After still gives a time", async () => {
+    const limited = await connect(plugin.url, { "x-workmux-oauth-token": "xoxb-ratelimited-noheader-dummy" });
+    const r = await limited.callTool({ name: "read_channel", arguments: { channel: "C123" } });
+    assert.match(r.content[0].text, /try again in 60 s \(at \d{4}-/);
+    await limited.close();
+  });
+
   test("events_subscribe without a config token adds the user events to the steps", async () => {
     const r = await both.callTool({ name: "events_subscribe", arguments: { url: HOOK_URL, kinds: ["app_mention", "message", "user_dm", "user_mention"] } });
     const { registered, steps, state } = r.structuredContent;
@@ -329,8 +364,8 @@ describe("slack plugin acting as the connected person", () => {
     const r = await botOnly.callTool({ name: "events_subscribe", arguments: { url: HOOK_URL, kinds: ["message", "user_dm", "user_mention"] } });
     const { steps, note, state } = r.structuredContent;
     assert.ok(!steps.some((s) => s.includes("on behalf of users")));
-    assert.match(note, /Connect Slack \(user token\) in WorkMux with the scopes chat:write/);
-    assert.ok(steps.some((s) => s.startsWith("Connect Slack (user token)")));
+    assert.match(note, /Connect Slack in WorkMux \(.*\) and allow the person's scopes chat:write/);
+    assert.ok(steps.some((s) => s.startsWith("Connect Slack in WorkMux")));
     assert.equal(state.user_id, null);
   });
 
@@ -361,7 +396,7 @@ describe("slack plugin subscribing user events with an app configuration token",
   test("without a user token only bot events are registered", async () => {
     const r = await subscribe({ "x-workmux-oauth-token": BOT_TOKEN });
     assert.equal(r.registered, true);
-    assert.match(r.steps[0], /Connect Slack \(user token\)/);
+    assert.match(r.steps[0], /^Connect Slack in WorkMux/);
     assert.equal(mock.state.manifest.settings.event_subscriptions.user_events, undefined);
   });
 
@@ -383,7 +418,7 @@ describe("slack plugin subscribing user events with an app configuration token",
     const r = await subscribe({ "x-workmux-oauth-token": BOT_TOKEN, "x-workmux-slack-user-token": "xoxp-noscope-anna-token" });
     assert.equal(r.registered, true);
     assert.equal(r.state.user_id, "U0ANNA");
-    assert.match(r.steps[0], /Reconnect Slack \(user token\).*chat:write/);
+    assert.match(r.steps[0], /^Connect Slack again in WorkMux.*missing scopes chat:write/);
   });
 
   test("logs never contain the tokens", () => {

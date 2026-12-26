@@ -21,7 +21,7 @@ The container contract is in [README.md](README.md#the-contract) — read it bef
   so plugins without a window get none of it. Names of the window contract live only in `gui/contract.mjs`.
 - `slug` = folder name. Tool names are short `snake_case`; `<slug>__<tool>` has at most 64 characters.
 - Patterns to reuse: [`solidcraft/`](solidcraft/) (wraps a stdio MCP server, confines paths to `/work`, turns inline
-  images into files), [`gws/`](gws/) (wraps a CLI with a few generic tools, optional secrets, OAuth header).
+  images into files), [`gws/`](gws/) (wraps a CLI with a few generic tools, optional access fields, OAuth header).
 
 ## Builds are pinned
 
@@ -38,8 +38,11 @@ The container contract is in [README.md](README.md#the-contract) — read it bef
 - `WORKDIR /work` owned by a non-root user; the last `USER` is not root.
 - Files in and out are paths in `/work` — never contents or base64; paths outside `/work` are refused.
 - Answers `initialize` / `tools/list` within a minute; exits within a few seconds on SIGTERM (`tini`).
-- Secrets are declared by name only (`"required": false` when the plugin starts without them). The repository is
-  public: never commit a secret value, never log or return one.
+- Credentials of a service are one `access` in the manifest (OAuth `identities` and named `fields`), never combined with
+  `secrets` / `oauth`; see [README.md](README.md#write-your-own-plugin). Write `"required"` on every field (`false` when
+  the plugin starts without it), `"secret": false` on plain values (address, model) and `"use": "workmux"` on a value only
+  WorkMux needs (the signing secret of `events.verify`).
+- Secrets are declared by name only. The repository is public: never commit a secret value, never log or return one.
 - `instructions` in the manifest is the bot's step-by-step guide: upload the input to `/work`, call the tools,
   hand the result over with `plugin_download_file`.
 
@@ -47,8 +50,9 @@ The container contract is in [README.md](README.md#the-contract) — read it bef
 
 - `pluginVersion` in the manifest is semver, a new plugin starts at `1.0.0`; `version` stays `1` (manifest format).
 - Every change of a plugin folder other than documentation (`*.md`, `docs/`) raises `pluginVersion` and rewrites
-  `changelog`: patch = fix or pin bump, minor = new tool/argument/optional secret or upstream release, major =
-  removed or renamed tool, slug change, new required secret. See [README.md](README.md#versions-and-updates).
+  `changelog`: patch = fix or pin bump, minor = new tool/argument/optional secret or field, or upstream release, major =
+  removed or renamed tool or field, slug change, new required secret or field. See
+  [README.md](README.md#versions-and-updates).
 - A change of `craft-common/` bumps the manifest of every ArtCraft plugin (the manifests are not generated).
 - `persist` (+ `migrate`) only for data that must outlive the instance and updates; the Dockerfile creates the
   directory outside `/work` and `chown`s it to the runtime user.
