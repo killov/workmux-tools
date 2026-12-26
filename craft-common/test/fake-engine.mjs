@@ -73,6 +73,14 @@ export class Engine {
         this.revision++;
         this.dirty = false;
         return {};
+      case "wait":
+        return new Promise((resolve) => setTimeout(resolve, p.ms, {}));
+      case "open_demo":
+        this.doc = { items: ["demo"], name: "Demo" };
+        this.path = null;
+        this.revision++;
+        this.dirty = false;
+        return {};
       case "export": {
         const job = { id: this.jobs.length + 1, finished: false };
         this.jobs.push(job);

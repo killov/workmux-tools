@@ -87,6 +87,7 @@ export async function startWeb({ port, contract, name, log, window, appDir }) {
   const projects = new WebSocketServer({ noServer: true, perMessageDeflate: true, maxPayload: MAX_PROJECT });
   const clients = () => [...wss.clients, ...projects.clients];
   const statusSockets = new Set();
+  const controllers = new Set(); // connections to the picture whose person may work in it
   const listeners = new Set();
   let recorder = null;
 
@@ -149,6 +150,14 @@ export async function startWeb({ port, contract, name, log, window, appDir }) {
         }
       },
     });
+    if (!visitor.readOnly) {
+      controllers.add(ws);
+      ws.on("close", () => {
+        controllers.delete(ws);
+        tellStatus();
+      });
+      tellStatus();
+    }
     const duplex = createWebSocketStream(ws);
     const done = (err) => {
       if (err && err.code !== "ERR_STREAM_PREMATURE_CLOSE") log(`window connection: ${err.message}`);
@@ -195,7 +204,8 @@ export async function startWeb({ port, contract, name, log, window, appDir }) {
     recorder = null;
   }
 
-  const statusText = (ws) => JSON.stringify({ ...window.status(), name, readOnly: ws.visitor.readOnly });
+  const statusText = (ws) => JSON.stringify({ ...window.status(), name, controllers: controllers.size, readOnly: ws.visitor.readOnly });
+  const tellStatus = () => statusSockets.forEach((ws) => ws.readyState === ws.OPEN && ws.send(statusText(ws)));
 
   function status(ws, visitor) {
     ws.visitor = visitor;
@@ -253,7 +263,7 @@ export async function startWeb({ port, contract, name, log, window, appDir }) {
     statusChanged() {
       stopRecording();
       if (window.status().state === "open") record();
-      for (const ws of statusSockets) ws.send(statusText(ws));
+      tellStatus();
     },
     async close() {
       clearInterval(ping);

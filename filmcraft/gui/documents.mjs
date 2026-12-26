@@ -14,6 +14,8 @@ import { CallToolResultSchema } from "@modelcontextprotocol/sdk/types.js";
 import { freeFile, replaceFile } from "./files.mjs";
 
 export const QUERY_TIMEOUT_MS = 20_000;
+const MAX_NAME = 100;
+const MAX_PATH = 500;
 
 /** Value under a dotted key; undefined when a step is missing. */
 export const at = (object, keys) => keys.split(".").reduce((o, k) => o?.[k], object);
@@ -37,6 +39,38 @@ export function resultJson(result) {
   } catch {
     return null;
   }
+}
+
+// Names and paths come from people; the agent gets them as quoted strings of a sane length.
+const quote = (text, max) => JSON.stringify(text.length > max ? `${text.slice(0, max)}…` : text);
+const describe = ({ name, path: file, draft }) => `${quote(name || "Untitled", MAX_NAME)} (${file ? quote(file, MAX_PATH) : draft ? `not saved, kept in ${quote(draft, MAX_PATH)}` : "not saved to a file"})`;
+
+/**
+ * Is another project open in `after` than in `before`, two states of the same engine? Saving under another name keeps the
+ * revision. Edited right after that it looks like another project, and is told as one.
+ */
+export function replaced(before, after) {
+  if (after.revision === before.revision || (after.path && after.path === before.path)) return false;
+  if (after.name !== before.name || after.path !== before.path) return true;
+  // A new project in place of an unsaved one.
+  return !after.path && before.dirty && !after.dirty;
+}
+
+/** Remembers for the agent of `link` that a person changed the project from state `before` to `after`. */
+export function personChanged(link, before, after, isAnother) {
+  link.humanChanged = true;
+  // Of several exchanges the agent needs the project it knew and the one that is open now.
+  if (isAnother || link.exchange) link.exchange = { from: link.exchange?.from ?? before, to: after };
+}
+
+/** What the agent is told about it, once; null = no change. */
+export function takeChange(link, name) {
+  if (!link.humanChanged) return null;
+  const { exchange } = link;
+  link.humanChanged = false;
+  link.exchange = null;
+  if (!exchange || (exchange.from.path && exchange.from.path === exchange.to.path)) return `A person changed the project in the ${name} window since your last call; inspect it again before you rely on earlier ids or values.`;
+  return `The project open in the ${name} window was ${describe(exchange.from)}, now it is ${describe(exchange.to)}. A person opened another project there, or saved it under a new name and went on. Your calls work in the one that is open now; inspect it before you go on, earlier ids are not valid in another project, and ask the person when it is not the one you need.`;
 }
 
 export const sameBytes = (a, b) => fs.existsSync(a) && fs.readFileSync(a).equals(fs.readFileSync(b));

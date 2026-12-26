@@ -365,7 +365,103 @@ describe("work of a person", () => {
     await page.settled();
     page.send({ type: "open", path: path.join(plugin.work, "own.fake") });
     await waitFor(() => page.engine.doc.items[0] === "own", "the project");
-    assert.match((await s.call("inspect")).changed, /A person changed/);
+    assert.match((await s.call("inspect")).changed, /was "Untitled" \(.*now it is "own" \(/);
+  }));
+});
+
+describe("another project opened by a person", () => {
+  const plain = /^A person changed the project/;
+  const was = (from, to) => (text) => assert.ok(text?.startsWith(`The project open in the FakeCraft window was ${from}, now it is ${to}.`), text);
+  const draftOf = (plugin, name) => projects(plugin).filter((file) => file.startsWith(`${name}-window-`)).map((file) => path.join(plugin.work, file));
+
+  test("without a file: name and path of both, once, also after the window closed", withPlugin(async (plugin) => {
+    const { s, file, page } = await opened(plugin);
+    await page.act("open_demo");
+    const [demo] = await waitFor(() => draftOf(plugin, "Demo").length && draftOf(plugin, "Demo"), "the draft");
+    was(`"Untitled" ("${file}")`, `"Demo" (not saved, kept in "${demo}")`)((await s.call("inspect")).changed);
+    assert.equal((await s.call("inspect")).changed, undefined);
+    assert.deepEqual(read(file).items, ["a"]);
+
+    await page.act("new_project");
+    await plugin.close();
+    const seen = await s.call("inspect");
+    was(`"Demo" (not saved, kept in "${demo}")`, `"Untitled" (not saved, kept in "${draftOf(plugin, "Untitled")[0]}")`)(seen.changed);
+    assert.deepEqual([seen.json.items, seen.json.path], [[], null]);
+    assert.equal((await s.call("inspect")).changed, undefined);
+  }));
+
+  test("leaves the draft of the project before it as it was", withPlugin(async (plugin) => {
+    const s = await plugin.session();
+    await s.call("add", { item: "a" });
+    await plugin.open();
+    const page = await FakePage.open(plugin);
+    await page.act("add", { item: "person" });
+    const [draft] = await waitFor(() => draftOf(plugin, "Untitled").length && draftOf(plugin, "Untitled"), "the draft");
+    await s.call("inspect");
+    await page.act("open_demo");
+    await page.act("add", { item: "more" });
+    await waitFor(() => draftOf(plugin, "Demo").some((name) => read(name).items.length === 2), "the work in the other project");
+    assert.deepEqual(read(draft).items, ["a", "person"]);
+    was(`"Untitled" (not saved, kept in "${draft}")`, `"Demo" (not saved, kept in "${draftOf(plugin, "Demo")[0]}")`)((await s.call("inspect")).changed);
+    assert.equal(draftOf(plugin, "Demo").length, 1);
+  }));
+
+  test("from their device: both paths, and the work of the one before stays", withPlugin(async (plugin) => {
+    const s = await plugin.session();
+    await s.call("add", { item: "a" });
+    await plugin.open();
+    const page = await FakePage.open(plugin);
+    await page.act("add", { item: "person" });
+    await waitFor(() => draftOf(plugin, "Untitled").length, "the draft");
+    await s.call("inspect");
+    const own = path.join(plugin.work, "own.fake");
+    fs.writeFileSync(own, JSON.stringify({ items: ["own"], name: "Own" }));
+    page.send({ type: "open", path: path.join(plugin.work, "gone.fake") });
+    await waitFor(() => /cannot be opened/.test(page.notes.join()), "the refusal");
+    assert.equal((await s.call("inspect")).changed, undefined, "nothing was exchanged");
+    page.send({ type: "open", path: own });
+    await waitFor(() => page.engine.doc.items[0] === "own", "the project");
+    const { changed } = await s.call("inspect");
+    const kept = changed.match(/kept in ("[^"]+")/)[1];
+    was(`"Untitled" (not saved, kept in ${kept})`, `"Own" ("${own}")`)(changed);
+    await page.act("add", { item: "b" });
+    await waitFor(() => read(own).items.length === 2, "the person's work in the file");
+    assert.deepEqual(read(JSON.parse(kept)).items, ["a", "person"]);
+  }));
+
+  test("saving under another name and the agent's own steps are none", withPlugin(async (plugin) => {
+    const { s, file, page } = await opened(plugin);
+    Object.assign(page.engine, { path: "/projects/Film.fake", dirty: false });
+    await page.act("ui");
+    const saved = path.join(plugin.work, "Film.fake");
+    await waitFor(() => page.engine.path === saved, "the path on the machine");
+    await page.act("add", { item: "b" });
+    await waitFor(() => read(saved).items.length === 2, "the person's work");
+    assert.match((await s.call("inspect")).changed, plain);
+    // A name that cannot be written: the page keeps it, each change after it is still the same project.
+    page.engine.path = "/projects/..";
+    await page.act("ui");
+    for (const item of ["c", "d"]) await page.act("add", { item });
+    await waitFor(() => draftOf(plugin, "Untitled").some((name) => read(name).items.length === 4), "the draft");
+    assert.equal(draftOf(plugin, "Untitled").length, 1);
+    assert.match((await s.call("inspect")).changed, plain);
+    await s.call("save", { path: saved });
+    for (const [name, args] of [["open", { path: file }], ["batch", { steps: [{ id: "new_project" }] }]]) {
+      assert.equal((await s.call(name, args)).changed, undefined, name);
+      await page.settled();
+      assert.equal((await s.call("inspect")).changed, undefined, name);
+    }
+  }));
+
+  test("goes along when the version is switched", withPlugin(async (plugin) => {
+    const { s, file, page } = await opened(plugin);
+    await page.act("open_demo");
+    await choose(plugin, "cloud");
+    page.drop();
+    await plugin.person("open", { path: file });
+    await plugin.person("open_demo");
+    await choose(plugin, "browser");
+    assert.match((await s.call("inspect")).changed, new RegExp(`^The project open .* was "Untitled" \\("${file}"\\), now it is "Demo" `));
   }));
 });
 
@@ -430,17 +526,17 @@ describe("several pages and roles", () => {
   }));
 });
 
-describe("the two versions", () => {
-  const choose = async (plugin, version) => {
-    const ws = await socket(plugin, "status");
-    await ws.first;
-    let status = null;
-    ws.on("message", (data) => (status = JSON.parse(data)));
-    ws.send(version);
-    await waitFor(() => status?.version === version && status.state === "open", `the ${version} version`);
-    ws.terminate();
-  };
+const choose = async (plugin, version) => {
+  const ws = await socket(plugin, "status");
+  await ws.first;
+  let status = null;
+  ws.on("message", (data) => (status = JSON.parse(data)));
+  ws.send(version);
+  await waitFor(() => status?.version === version && status.state === "open", `the ${version} version`);
+  ws.terminate();
+};
 
+describe("the two versions", () => {
   for (const kind of ["saved", "unsaved", "unnamed"]) {
     test(`a ${kind} project there and back`, withPlugin(async (plugin) => {
       const s = await plugin.session();

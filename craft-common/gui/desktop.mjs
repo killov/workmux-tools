@@ -129,11 +129,12 @@ export class Desktop {
     const proxyUrl = `http://127.0.0.1:${this.#proxy.address().port}`;
     const base = { PATH: process.env.PATH, LANG: "C.UTF-8", HOME: this.home, XDG_RUNTIME_DIR: this.runDir, TMPDIR: process.env.TMPDIR ?? "/tmp" };
 
-    // -displayfd: Xvnc picks a free display and writes its number once it accepts clients.
+    // -displayfd: Xvnc picks a free display and writes its number once it accepts clients. UseBlacklist: everybody comes
+    // through the one socket, a few connections broken off by one person would keep all of them out.
     const x = this.#spawn(
       "Xvnc",
       "Xvnc",
-      ["-displayfd", "3", "-geometry", "1600x900", "-depth", "24", "-SecurityTypes", "None", "-rfbunixpath", this.vncSocket, "-rfbunixmode", "0600", "-rfbport", "-1", "-nolisten", "tcp", "-AlwaysShared", "-FrameRate", "30"],
+      ["-displayfd", "3", "-geometry", "1600x900", "-depth", "24", "-SecurityTypes", "None", "-rfbunixpath", this.vncSocket, "-rfbunixmode", "0600", "-rfbport", "-1", "-nolisten", "tcp", "-AlwaysShared", "-UseBlacklist=0", "-FrameRate", "30"],
       base,
       ["ignore", "ignore", "pipe", "pipe"],
     );

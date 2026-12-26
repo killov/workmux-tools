@@ -23,7 +23,7 @@ import path from "node:path";
 import { CallToolResultSchema, ErrorCode, McpError } from "@modelcontextprotocol/sdk/types.js";
 
 import { startControl } from "./control.mjs";
-import { at, fill, sameBytes } from "./documents.mjs";
+import { at, fill, personChanged, replaced, sameBytes } from "./documents.mjs";
 import { freeFile } from "./files.mjs";
 
 const ALIVE_MS = 6_000; // the page reports every 2 s from a frame it draws; silent for longer = asleep or cut off
@@ -66,7 +66,7 @@ export async function startBrowser({ gui, name, workDir, host, documents, files,
   const onMachine = createQueue(); // whoever uses the machine's engine; always taken before `queue`, never inside it
   const exclusive = (run) => onMachine(() => queue(run));
   const pages = new Set();
-  const leases = new Map(); // id -> { id, version, loaded, tainted, driver }
+  const leases = new Map(); // id -> { id, version, state (what the page's engine said last), loaded, tainted, driver }
   const media = new Map(); // id -> { file, size, mtimeMs }
   const waiting = new Map(); // id of a question to a page -> { page, resolve }
   let machine = engine; // null after it ended by itself
@@ -265,7 +265,7 @@ export async function startBrowser({ gui, name, workDir, host, documents, files,
   function load(page) {
     // One load at a time; loaded() asks for the next one.
     if (page.lease && !page.lease.loaded) return;
-    const lease = { id: ++ids, version, loaded: false, tainted: false, driver: page === driver };
+    const lease = { id: ++ids, version, state: null, loaded: false, tainted: false, driver: page === driver };
     leases.set(lease.id, lease);
     if (leases.size > MAX_LEASES) leases.delete(leases.keys().next().value);
     page.lease = lease;
@@ -282,6 +282,7 @@ export async function startBrowser({ gui, name, workDir, host, documents, files,
       return lose(page, `cannot open the project: ${message.error}`);
     }
     page.lease.loaded = true;
+    page.lease.state = message.state;
     if (page.lease.version !== version) return load(page);
     contextByMachine = false;
     page.isLoaded();
@@ -291,6 +292,7 @@ export async function startBrowser({ gui, name, workDir, host, documents, files,
   function adopt(page) {
     if (!page.lease) return; // gone; hello() makes up for it
     page.lease.version = version;
+    page.lease.state = { ...page.lease.state, path: committed.path, dirty: false };
     send(page, { type: "adopt", lease: page.lease.id, path: committed.path });
   }
 
@@ -341,18 +343,28 @@ export async function startBrowser({ gui, name, workDir, host, documents, files,
     const before = committed;
     const file = path.join(path.dirname(before.file), `copy-${randomUUID()}.${gui.extension}`);
     fs.writeFileSync(file, change.doc);
+    // Compared within the page: it counts revisions on its own, not like the machine.
+    const another = replaced(lease.state, change.state);
+    const known = { ...before, draft };
+    // It belongs to the project that went away, whose last state must stay in it.
+    if (another) draft = null;
     replaceCommitted({ ...change.state, file, saved: false });
     lease.version = version;
+    lease.state = change.state;
     send(page, { type: "ack", seq: change.seq });
-    if (change.person) {
-      personTouched = true;
-      const link = session();
-      if (link) link.humanChanged = true;
-    }
+    if (change.person) personTouched = true;
     // A path the page chose is not one of this machine yet.
     if (change.person || (committed.path && committed.path !== before.path)) savePerson(page, before.path);
+    // Only now the project has its path in /work, or a draft.
+    if (change.person) tellAgent(known, another);
     if (!committed.dirty) personTouched = false;
     for (const other of pages) if (other !== page && other.lease) load(other);
+  }
+
+  // The agent of the session gets it with its next result.
+  function tellAgent(known, another) {
+    const link = session();
+    if (link) personChanged(link, known, { ...committed, draft }, another);
   }
 
   // Writes the person's work into the project's own file; without one, or when that fails, into a draft in /work.
@@ -458,12 +470,18 @@ export async function startBrowser({ gui, name, workDir, host, documents, files,
     if (page !== driver) return;
     host.resolveInWork(file, "project");
     await pull(true);
-    if (committed.dirty && !committed.untouched) note(page, `The project that was open is kept in ${keepInWork(committed)}.`);
-    await edit(() => ask(machine, "open", { path: file }))
-      .catch((err) => note(page, `${path.basename(file)} cannot be opened: ${err.message}`))
-      .finally(() => sendAll({ type: "free" }));
-    const link = session();
-    if (link) link.humanChanged = true;
+    const kept = committed.dirty && !committed.untouched ? keepInWork(committed) : null;
+    if (kept) note(page, `The project that was open is kept in ${kept}.`);
+    const known = { ...committed, draft: kept ?? draft };
+    try {
+      await edit(() => ask(machine, "open", { path: file }));
+    } catch (err) {
+      return note(page, `${path.basename(file)} cannot be opened: ${err.message}`);
+    } finally {
+      sendAll({ type: "free" });
+    }
+    draft = null; // it belongs to the project that went away
+    tellAgent(known, true);
   }
 
   // The person's export, on the machine like the agent's.

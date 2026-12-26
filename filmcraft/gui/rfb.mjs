@@ -1,6 +1,6 @@
 // GENERATED from craft-common/gui/rfb.mjs by craft-common/sync.mjs — do not edit, run the sync instead.
 // Reads the client side of an RFB (VNC) connection: drops everything a person who may only watch must not send, and
-// tells about input. The page sends everything, this is the only fence.
+// tells about input. The page sends everything, this is the only fence. It adds one message of its own, see SIZE_ENCODINGS.
 
 const KEY_EVENT = 4;
 const POINTER_EVENT = 5;
@@ -11,6 +11,10 @@ const MAX_MESSAGE = 16 * 1024 * 1024;
 
 // ProtocolVersion, the chosen security type (None) and ClientInit come before the first message.
 const HANDSHAKE = [12, 1, 1];
+// SetEncodings with raw, DesktopSize and ExtendedDesktopSize. Xvnc closes a connection that has not said yet that it can
+// follow a new size when somebody else changes it. A browser says so one round trip after ClientInit, so this goes with
+// ClientInit; the browser's own list replaces it.
+export const SIZE_ENCODINGS = Buffer.from([2, 0, 0, 3, 0, 0, 0, 0, 0xff, 0xff, 0xff, 0x21, 0xff, 0xff, 0xfe, 0xcc]);
 
 // Length of the message at the start of `buf`; 0 = its length field has not arrived yet, null = unknown message.
 function messageLength(buf) {
@@ -53,8 +57,13 @@ export class InputFilter {
       if (length === 0 || buf.length < length) break;
       const message = buf.subarray(0, length);
       buf = buf.subarray(length);
-      if (this.#handshake.length) this.#handshake.shift();
-      else if (INPUT.has(message[0])) {
+      if (this.#handshake.length) {
+        this.#handshake.shift();
+        if (!this.#handshake.length) {
+          out.push(message, SIZE_ENCODINGS);
+          continue;
+        }
+      } else if (INPUT.has(message[0])) {
         if (this.#readOnly) continue;
         // Moving the mouse without a button is not work; the clipboard and the desktop size follow the browser by themselves.
         if (message[0] === POINTER_EVENT ? message[1] !== 0 : message[0] === KEY_EVENT || message[0] === QEMU_EVENT) this.#onInput();

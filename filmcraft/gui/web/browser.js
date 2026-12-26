@@ -170,9 +170,10 @@ export function start({ status, changed }) {
       else await runAll(web.commands.openAsNew, { path: (await inspect()).path, name });
       if (dirty) await runAll(web.commands.markDirty);
       await restore(message.context);
-      settle(await inspect());
+      const loaded = await inspect();
+      settle(loaded);
       lastLease = message.lease;
-      send({ type: "loaded", lease: message.lease });
+      send({ type: "loaded", lease: message.lease, state: loaded });
     } catch (err) {
       send({ type: "loaded", lease: message.lease, error: err.message });
       fail(`The project could not be opened in the browser: ${err.message}.`);
@@ -575,6 +576,7 @@ export function start({ status, changed }) {
     problem: () => problem,
     text,
     reopened() {},
+    statusChanged() {},
     stop() {
       stopped = true;
       clearInterval(timer);

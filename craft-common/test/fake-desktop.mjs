@@ -1,7 +1,8 @@
 #!/usr/bin/env node
 // Stand-ins for everything a plugin's window starts, for window.test.mjs. The name it is run under decides:
 //   fakecraft-cli mcp [--bridge <host:port>]   the CLI, with an engine of its own or over the app's control port
-//   fakecraft --control <port> …               the desktop app; a person's steps come as JSON lines on $HOME/person
+//   fakecraft --control <port> …               the desktop app; a person's steps come as JSON lines on $HOME/person. With a
+//                                              real display "main window" shows one (desktop.test.mjs)
 //   Xvnc, openbox, pulseaudio, parec           just enough to be started, connected to and stopped
 // The CLI talks to the app like FilmCraft's: {id, token, method, params} -> {id, ok, result | error}, one line each.
 
@@ -17,7 +18,7 @@ const me = path.basename(process.argv[1]);
 const args = process.argv.slice(2);
 const option = (name) => (args.includes(name) ? args[args.indexOf(name) + 1] : undefined);
 
-const TOOLS = ["inspect", "add", "save", "save_copy", "open", "new_from", "mark_dirty", "write", "new_project", "export", "jobs", "ui", "dismiss", "set_cursor", "run", "batch"];
+const TOOLS = ["inspect", "add", "save", "save_copy", "open", "new_from", "mark_dirty", "write", "new_project", "open_demo", "export", "jobs", "ui", "dismiss", "set_cursor", "run", "batch"];
 
 // Like FilmCraft's CLI: a connection for the request, and the whole request once more when that connection fails.
 async function bridge(host, port, method, params) {
@@ -91,7 +92,8 @@ function app() {
   net
     .createServer((socket) =>
       lines(socket, async ({ name, params }) => {
-        if (name === "file dialog") spawn(path.join(path.dirname(process.argv[1]), "zenity"), ["60"], { stdio: "ignore" });
+        if (name === "file dialog") spawn(path.join(path.dirname(process.argv[1]), "zenity"), params?.args ?? ["60"], { stdio: "ignore" });
+        else if (name === "main window") spawn("xev", [], { stdio: "ignore" });
         else if (name === "question") engine.dialog = { command: "quit" };
         else return engine.run(name, params);
         return {};

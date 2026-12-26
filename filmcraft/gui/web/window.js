@@ -15,21 +15,22 @@ const NOTES = {
 
 let status = { state: "opening", message: "", readOnly: true, name: "", version: null, versions: [] };
 let socket = null;
-let view = null; // the version that is shown: { shown(), problem(), text(), reopened(), stop() }
+let view = null; // the version that is shown: { shown(), problem(), text(), reopened(), statusChanged(), stop() }
 let viewVersion = null;
 let views = Promise.resolve();
 
 function showStatus() {
   const { state, message, readOnly, name, version, versions } = status;
   document.title = name || "Window";
-  const text = [LABELS[state], message].filter(Boolean).join(" ");
   const problem = state === "open" ? (view?.problem() ?? "") : "";
+  const connecting = state === "open" && !problem && !view?.shown();
+  const text = [connecting ? "Connecting…" : LABELS[state], message].filter(Boolean).join(" ");
   const failed = state === "crashed" || state === "failed";
   $("state").textContent = [name, readOnly && "view only", text, view?.text()].filter(Boolean).join(" · ");
   $("notice").hidden = Boolean(view?.shown()) && !failed && !problem;
-  $("notice-text").textContent = problem || text || "Connecting…";
+  $("notice-text").textContent = problem || text;
   $("start").hidden = !problem && (readOnly || !failed);
-  $("use-cloud").hidden = !problem || readOnly;
+  $("use-cloud").hidden = !problem || readOnly || version === "cloud";
   $("versions").hidden = $("version-note").hidden = versions.length < 2;
   for (const button of $("versions").children) {
     button.setAttribute("aria-checked", String(button.dataset.version === version));
@@ -39,12 +40,13 @@ function showStatus() {
   document.body.dataset.version = version ?? "";
 }
 
-// Shows the version the window runs in; the other one ends completely. One change at a time.
-function follow() {
+// Shows the version the window runs in; the other one ends completely. One change at a time. `reopened` = the window was
+// not open before this status.
+function follow(reopened = false) {
   views = views.then(async () => {
     const wanted = status.version;
     if (status.state !== "open" && wanted === viewVersion) return;
-    if (status.state === "open" && wanted === viewVersion && view) return view.reopened();
+    if (status.state === "open" && wanted === viewVersion && view) return reopened ? view.reopened() : view.statusChanged();
     view?.stop();
     view = null;
     viewVersion = null;
@@ -59,9 +61,10 @@ function follow() {
 function connectStatus() {
   socket = new WebSocket(wsUrl("status"));
   socket.onmessage = (event) => {
+    const reopened = status.state !== "open";
     status = JSON.parse(event.data);
     showStatus();
-    follow();
+    follow(reopened);
   };
   socket.onclose = () => {
     // The version in the browser goes on without a connection and sends its changes later.

@@ -1,7 +1,11 @@
 <?xml version="1.0"?>
 <openbox_config xmlns="http://openbox.org/3.4/rc">
   <!-- The application fills the display; its dialogs keep their size and frame. No key bindings: all keys are the application's. -->
+  <!-- The default without the button that minimizes (I): there is no taskbar to bring a dialog back from. -->
+  <theme><titleLayout>NLMC</titleLayout></theme>
   <applications>
     <application type="normal"><decor>no</decor><maximized>yes</maximized></application>
+    <!-- A file dialog does not say which window it belongs to: a click beside it would hide it for good behind the application. -->
+    <application name="zenity"><layer>above</layer></application>
   </applications>
 </openbox_config>

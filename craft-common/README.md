@@ -150,7 +150,7 @@ version next to the streamed one ("Cloud") and makes it the default, see [In the
 | `documents.mjs` | copies the document from one engine to the other under its own path |
 | `files.mjs` | the list of files in `/work` for WorkMux and which of them a person changed |
 | `desktop.mjs` | the processes: Xvnc, openbox, PulseAudio, the application, a proxy that blocks its update check |
-| `web.mjs`, `rfb.mjs`, `web/` | HTTP and WebSockets on `ui.port`, the input filter for viewers, the page (`window.js`, and `cloud.js` with noVNC) |
+| `web.mjs`, `rfb.mjs`, `web/` | HTTP and WebSockets on `ui.port`, the input filter for viewers, the page (`window.js`, and `cloud.js` with noVNC; `first-frame.js` decides when its picture is there) |
 | `browser.mjs`, `control.mjs`, `web/browser.js`, `web/frame.js` | only with `gui.web`: the project between the page and the machine, the control port for the CLI, the page around the application and the script inside its frame |
 | `install.sh`, `conf/` | Debian packages and configuration for the image |
 
@@ -163,14 +163,25 @@ version next to the streamed one ("Cloud") and makes it the default, see [In the
   does not move.
 - **Calls while the window is open.** The bot has the same tools. An open dialog refuses a call at once instead of
   letting it wait; commands that would discard a person's unsaved work are refused. When the person changed the document,
-  the next result carries it once in `_meta` and WorkMux tells the agent. Everything else the agent has to know (a crash,
-  a changed path) is a note in the text of the result.
+  the next result carries it once in `_meta` and WorkMux tells the agent. When the person opened another project, it names
+  the project and the path of the one before and of the one that is open now, in both versions of the window and also after
+  it was closed, switched or crashed (after a crash as far as the copy got). Saving under another name is no other project;
+  edited right after that it looks like one, so the sentence allows for both. Everything else the agent has to know (a
+  crash, a changed path) is a note in the text of the result.
 - **Crash.** A copy is taken 2 s after the last input or call and every 10 s during constant work. When the application
   ends, the session continues headless from it, the log and the next result say how old it was. WorkMux gets the state
   `error` and its Open button starts the application again.
 - **Several sessions.** The window shows the session that worked last. It stays where it is while a person was active in
   the last 5 minutes or has unsaved work there. A window without a session is taken over by the first new one; unsaved
   work that no session can take is saved as `/work/<name>-window-<time>.<extension>`.
+- **Connecting to the picture.** The page counts as connected with the first picture of the application: every pixel
+  arrived, the application has drawn it, and it has the size the page asked for or keeps another one for a second. Until
+  then the page says "Connecting…" and drops mouse, keys and clipboard, it does not keep them for later. A connection that
+  fails, or has no picture within 20 s, is tried again after 1, 2, 4 and 8 s, then the page offers "Start again".
+- **Several people.** The desktop has one size, that of the page of whoever works in it. With several of them the one whose
+  page opened or changed its size last decides, the others see it scaled. Xvnc closes a connection in its handshake when
+  the size changes, so `rfb.mjs` sends the encodings for it together with `ClientInit`; its blacklist is off, because
+  everybody comes through one socket.
 - **Input.** Everybody whose role is not `control` only watches: `rfb.mjs` drops keys, mouse, clipboard and resizing
   on the server. Every request and WebSocket needs the token.
 - **Files a person changed.** A file counts as the person's when it was written in the open window after their first
@@ -216,7 +227,8 @@ watches. The page runs in a frame; after an upload WorkMux posts `{ "type": "wor
 from the same origin, and the page shows where the file is.
 
 A change by a person comes once with the next tool result:
-`"_meta": { "workmux/human-changed": { "summary": "…" } }`.
+`"_meta": { "workmux/human-changed": { "summary": "…" } }`. After another project was opened the summary starts with
+`The project open in the FilmCraft window was "cut" ("/work/cut.fcproj"), now it is "Demo" (not saved to a file).`
 
 To try it without WorkMux:
 
@@ -248,7 +260,7 @@ the agent's session stay on the machine. Neither Xvnc nor the desktop applicatio
   changes made meanwhile. When both sides changed the project, the person's is kept as
   `/work/<name>-window-<time>.<extension>` and both are told.
 - **Work of the person** is written into the project's file as it comes (copy and rename); without a file into one draft
-  in `/work`, removed when the project gets a file. The agent's work is saved by its commands only. An export running on
+  in `/work`, removed when the project gets a file. When the person opens another project, the draft of the one before stays. The agent's work is saved by its commands only. An export running on
   the machine does not hold it back; an export asked for meanwhile starts after it, with the project as it is then.
 - **Media** are read piece by piece from `media/<id>?offset=…&length=…`. An id exists only for files in `/work` that the
   project names. Files from the person's device go to `/work` first.
@@ -276,7 +288,7 @@ then the data):
 | `hello` | the application runs, or the page is back; with the last `lease` and what changed since |
 | `alive` | every 2 s, only while the browser draws; `input`: the person did something |
 | `away` | the page is hidden or ends |
-| `loaded`, `answer`, `snapshot` | answers to `load`, `request` and `snapshot` |
+| `loaded`, `answer`, `snapshot` | answers to `load` (with the `state` of the application), `request` and `snapshot` |
 | `changed` | `lease`, `seq`, `state`, `context`, `doc`, `person`: the person changed the project |
 | `reload` | the person changed something in a page that does not drive |
 | `take`, `export`, `upload`, `open` | the buttons |
@@ -392,10 +404,12 @@ plugins without `gui`; a change inside them, or in `gui/`, changes only the file
 
 The bridge tests run `server.mjs` against a fake CLI (`test/fake-cli.mjs`) and a fake `lame` (`test/fake-lame.mjs`), the
 window tests against a fake desktop (`test/fake-desktop.mjs`), those of the version in the browser against a fake page
-(`test/fake-page.mjs`); `test/` is not copied into the plugins:
+(`test/fake-page.mjs`). `test/desktop.test.mjs` needs real programs and skips what is missing: Xvnc, openbox, zenity, xev,
+xdotool, xprop and xwininfo for the file dialog and the connections, Chromium (`CHROME`) for `web/cloud.js`. `test/` is not copied into the
+plugins:
 
 ```bash
 npm ci --prefix craft-common
 npm ci --prefix craft-common/gui
-node --test craft-common/test/bridge.test.mjs craft-common/test/window.test.mjs craft-common/test/browser.test.mjs
+node --test craft-common/test/bridge.test.mjs craft-common/test/window.test.mjs craft-common/test/browser.test.mjs craft-common/test/desktop.test.mjs
 ```

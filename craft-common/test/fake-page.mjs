@@ -129,7 +129,7 @@ export class FakePage {
         const { path, name, dirty } = message.state;
         Object.assign(this.engine, { doc: { ...JSON.parse(message.doc), name }, path, dirty, revision: this.engine.revision + 1, cursor: message.context.cursor ?? 0 });
         await this.settle(message.lease);
-        return this.send({ type: "loaded", lease: message.lease });
+        return this.send({ type: "loaded", lease: message.lease, state: (await this.state()).state });
       }
       case "resume":
         if (message.context) this.engine.cursor = message.context.cursor;

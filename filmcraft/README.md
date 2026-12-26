@@ -125,7 +125,13 @@ On a phone (tried at 390×844 with touch in Chromium's emulation):
 - Uploaded projects can be opened and saved over. Into a folder created by an upload the app cannot write: it reports
   "Permission denied", the page says it too, and the project has to be saved elsewhere in `/work`. Unsaved changes of
   such a project continue without a path after the window closes.
-- While a person has a dialog open, the bot's calls are refused with a message. Commands that would discard a person's
+- When a person opens another project in the window, the bot is told the name and path of both. The project before is not
+  saved by that: in the browser version the person's work stays in its file or draft, in the Cloud version only what was saved
+  stays. FilmCraft opens its demo project without asking, from the Import page and from the button in the middle of the
+  Timeline when no sequence is open.
+- The Cloud version says "Connecting…" until the first picture is there and drops mouse and keys until then. With several
+  people who control it the picture has the size of the page that opened or changed its size last; the others see it scaled.
+- While a person has a dialog open, the bot's calls are refused with a message. A file dialog stays above the app and cannot be minimized. Commands that would discard a person's
   unsaved work are refused as well.
 - `render_preview` and `render_frame` return a screenshot of the Program panel while the Cloud version is open and move
   the playhead; `file.exportFrame` renders the clean frame. In the browser version they render the clean frame.
@@ -159,6 +165,11 @@ Single exports took 11–22 s with both, more than the medians differ.
 - After playback the load returned to idle within a second in three of three tries (0.3 cores, measured for a minute
   each, outside the container). One earlier measurement had 2.2 cores after stopping; it did not come back.
 - Opening took 1.2–1.8 s and closing 0.4–0.6 s with a project of a few clips.
+- Cloud version, from loading the page to a picture the person can work in, with a proxy that adds 60 ms each way, on a shared
+  machine under load: one person 0.9–1.7 s in version 1.2.0 and 1.0–1.5 s in 1.2.1, after ten quick reloads once 8.6 s in 1.2.0 (Xvnc
+  had blacklisted everybody) and 1.0–1.4 s in 1.2.1. A second person with another window size next to the
+  first one: 2.4, 2.5, 5.3, 14.1, 15.7 and 27.5 s and twice not within 30 s in 1.2.0 (the two pages resized the desktop in
+  turns and Xvnc closed 83 connections), 1.1–2.0 s in 25 tries in 1.2.1 (none closed).
 - Playing 1080p on the CPU is not smooth: the test clip ran at about 8 frames per second. Use proxies or a lower
   playback resolution. The memory and CPU limits of the manifest did not have to change.
 - **Playback in both versions** (1080p30 H.264, resolution 1/2, window 1600×924, `perf.stats` after 8 s, container with 4

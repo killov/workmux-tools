@@ -24,12 +24,13 @@ import { ErrorCode, McpError } from "@modelcontextprotocol/sdk/types.js";
 
 import { CLOSE_PATH, HUMAN_CHANGED, OPEN_PATH, STATE_PATH, loadContract } from "./contract.mjs";
 import { Desktop } from "./desktop.mjs";
-import { QUERY_TIMEOUT_MS, at, createDocuments, resultJson } from "./documents.mjs";
+import { QUERY_TIMEOUT_MS, at, createDocuments, personChanged, replaced, resultJson, takeChange } from "./documents.mjs";
 import { createFiles } from "./files.mjs";
 
 const COPY_AFTER_MS = 2_000; // copy of the document once the person or the agent pauses …
 const COPY_EVERY_MS = 10_000; // … and at least this often while they do not
 const SWITCH_IDLE_MS = 10_000; // the window's session must be quiet this long before the window moves to another one
+const PERSON_STEP_MS = 2_000; // what a person starts with a click, such as opening a project, shows up within this long
 const PERSON_ACTIVE_MS = 5 * 60_000; // after the last input the window stays with its session this long
 
 const delay = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -122,7 +123,7 @@ export function createWindow({ gui, name, cli, workDir, idleMs, env, host }) {
   function use(sess, backend) {
     const { link } = sess;
     link.backend = backend;
-    link.seen = undefined;
+    link.known = null;
     // A headless engine that ends by itself ends its session; the window's bridge is replaced instead (see lost).
     if (backend !== win?.backend) backend.client.onclose = () => link.client.onclose?.();
   }
@@ -135,9 +136,26 @@ export function createWindow({ gui, name, cli, workDir, idleMs, env, host }) {
   // What an inspect call says about the version of the document; saving under another name keeps the revision.
   const version = (state) => `${state.revision} ${state.path}`;
 
+  // Is `state` of the window something else than its session knows (`link.known`, the state after its last call)?
+  const isNew = (link, state) => Boolean(link.known) && version(state) !== version(link.known);
+
+  function know(link, state) {
+    link.known = state;
+    link.knownAt = Date.now();
+  }
+
+  // The window has `state` by a person's hand; the session is told with its next result.
+  function changedByPerson(link, state) {
+    const another = replaced(link.known, state);
+    personChanged(link, { ...link.known, draft: link.draft }, state, another);
+    // The draft belongs to the project that went away.
+    if (another) link.draft = null;
+    know(link, state);
+  }
+
   /** Replaces `sess.backend` by one whose engine the window can swap; everything else in the host stays the same. */
   function adopt(sess) {
-    const link = { active: 0, gate: null, lastCall: Date.now(), notes: [], humanChanged: false, personUnsaved: false, draft: null, seen: undefined, client: null };
+    const link = { active: 0, calls: new Set(), gate: null, lastCall: Date.now(), notes: [], humanChanged: false, exchange: null, personUnsaved: false, draft: null, known: null, knownAt: 0, client: null };
     sess.link = link;
     use(sess, sess.backend);
     const forward = async (run) => {
@@ -206,8 +224,8 @@ export function createWindow({ gui, name, cli, workDir, idleMs, env, host }) {
     const answer = { ...result };
     const notes = link.notes.splice(0);
     if (notes.length) answer.content = [...(result.content ?? []), { type: "text", text: `Note: ${notes.join(" ")}` }];
-    if (link.humanChanged) answer._meta = { ...result._meta, [HUMAN_CHANGED]: { summary: `A person changed the project in the ${name} window since your last call; inspect it again before you rely on earlier ids or values.` } };
-    link.humanChanged = false;
+    const summary = takeChange(link, name);
+    if (summary) answer._meta = { ...result._meta, [HUMAN_CHANGED]: { summary } };
     return answer;
   }
 
@@ -230,9 +248,11 @@ export function createWindow({ gui, name, cli, workDir, idleMs, env, host }) {
     return found ? (at(ui, `${found}.command`) ?? found.split(".").at(-1)) : null;
   }
 
-  // Commands that replace the open project without asking, wherever they are in the arguments (also in a batch).
-  const discards = (args, commands = gui.discardCommands) =>
-    args && typeof args === "object" && Object.values(args).some((v) => (typeof v === "string" ? commands.includes(v) : discards(v, commands)));
+  // Does `test` pass for a text anywhere in these arguments (also in a batch)?
+  const someText = (args, test) => Boolean(args) && typeof args === "object" && Object.values(args).some((v) => (typeof v === "string" ? test(v) : someText(v, test)));
+
+  // Commands that replace the open project without asking.
+  const discards = (args, commands = gui.discardCommands) => someText(args, (v) => commands.includes(v));
 
   const dialogText = (dialog) => `A person has a dialog open in the ${name} window (${dialog}). Nothing was done. Ask them to finish or cancel it, then repeat the call.`;
   const discardText = `The project in the ${name} window has unsaved work of a person, and this command would discard it. Nothing was done. Save the project first, then repeat the call.`;
@@ -251,11 +271,12 @@ export function createWindow({ gui, name, cli, workDir, idleMs, env, host }) {
     const dialog = await openDialog(w);
     if (dialog) return dialogText(dialog);
     const state = await inspect(w.backend);
-    // With parallel calls a new version can be the agent's own.
-    if (link.active === 1 && link.seen !== undefined && version(state) !== link.seen) {
-      w.personTouched = true;
-      link.humanChanged = true;
-      link.seen = version(state);
+    // Once a parallel call is on its way, a new version can be the agent's own.
+    if (![...link.calls].some((c) => c.sent)) {
+      if (isNew(link, state)) {
+        w.personTouched = true;
+        changedByPerson(link, state);
+      } else know(link, state);
     }
     // Saved work of a person is no longer theirs to lose; what comes next may be the agent's.
     if (!state.dirty) w.personTouched = false;
@@ -264,19 +285,42 @@ export function createWindow({ gui, name, cli, workDir, idleMs, env, host }) {
     return null;
   }
 
+  // Commands and tools that open another project; a project the agent saves elsewhere has its path in the call.
+  const openers = [...gui.discardCommands, ...[gui.calls.open, gui.calls.openAsNew].map((c) => c.arguments?.id ?? c.name)];
+  const mayHaveOpened = (params, file) => discards(params, openers) || (Boolean(file) && someText(params, (v) => path.resolve(workDir, v) === file));
+
+  // Is `state` another project that a person opened while calls of the agent run? They were at work since the
+  // session last knew the project, and none of the calls opens one. An export also names a file, but opens nothing.
+  function openedDuringCalls(w, link, state) {
+    return Boolean(link.known) && replaced(link.known, state) && w.lastInput > link.knownAt - PERSON_STEP_MS && ![...link.calls].some((c) => mayHaveOpened(c.params, state.path));
+  }
+
+  // The state after a call of the agent, which still counts as running.
+  function noteAfter(w, link, state) {
+    if (openedDuringCalls(w, link, state)) {
+      w.personTouched = true;
+      return changedByPerson(link, state);
+    }
+    if (link.known && replaced(link.known, state)) link.draft = null;
+    know(link, state);
+  }
+
   async function callInWindow(w, link, client, request, schema, options) {
     const start = Date.now();
+    const running = { params: request.params, sent: false };
+    link.calls.add(running);
     try {
       const refused = await refusal(w, link, request.params?.arguments).catch((err) => {
         if (err.code === ErrorCode.ConnectionClosed) throw err;
         return `The ${name} window does not answer (${err.message}). Nothing was done. Try again later, or ask the person to close the window.`;
       });
       if (refused) return textResult(refused);
+      running.sent = true;
       const result = await client.request(request, schema, options);
       const cancelled = await cancelledDialog(w.backend, result, () => openDialog(w), () => w.desktop.closeFileDialogs());
       if (cancelled) return cancelled;
       const after = await inspect(w.backend).catch(() => null);
-      if (after) link.seen = version(after);
+      if (after) noteAfter(w, link, after);
       if (after?.dirty === false) {
         if (w.personUnsaved && after.path) files.savedForPerson(after.path, start);
         w.personTouched = false;
@@ -288,6 +332,8 @@ export function createWindow({ gui, name, cli, workDir, idleMs, env, host }) {
       // The window ended under the call; lost() holds the gate until the project is open headless.
       await w.recovered;
       return textResult(`The ${name} window ended during this call. Check with an inspect call whether the change is in the project before you repeat it.`);
+    } finally {
+      link.calls.delete(running);
     }
   }
 
@@ -313,13 +359,14 @@ export function createWindow({ gui, name, cli, workDir, idleMs, env, host }) {
       const state = await inspect(w.backend);
       warnReadOnly(state.path);
       const { link } = w.sess ?? {};
-      if (link ? !link.active && link.seen !== undefined && version(state) !== link.seen : state.revision > gui.untouchedRevision) w.personTouched = true;
+      const byPerson = link ? (link.active ? openedDuringCalls(w, link, state) : isNew(link, state)) : state.revision > gui.untouchedRevision;
+      if (byPerson) w.personTouched = true;
       if (!state.dirty) w.personTouched = false;
       if (state.dirty === w.last.dirty && version(state) === version(w.last)) {
         w.last.time = Date.now();
         return;
       }
-      const doc = { ...(await capture(w.backend, true)), time: Date.now() };
+      const doc = { ...(await capture(w.backend, true)), byPerson, time: Date.now() };
       const old = win === w && !w.dead ? w.last : doc;
       if (old !== doc) w.last = doc;
       discard(old);
@@ -565,7 +612,7 @@ export function createWindow({ gui, name, cli, workDir, idleMs, env, host }) {
     const headless = sess.link.backend;
     w.sess = sess;
     use(sess, w.backend);
-    sess.link.seen = version(shown);
+    know(sess.link, shown);
     w.personTouched ||= sess.link.personUnsaved;
     await retire(headless);
   }
@@ -604,7 +651,10 @@ export function createWindow({ gui, name, cli, workDir, idleMs, env, host }) {
   // window without a session goes on as `orphan`.
   async function leaveWith(w, doc, { keep = false } = {}) {
     const { sess } = w;
-    if (sess && version(doc) !== sess.link.seen) sess.link.humanChanged = w.personTouched = true;
+    if (sess && isNew(sess.link, doc)) {
+      w.personTouched = true;
+      changedByPerson(sess.link, doc);
+    }
     if (w.dead) {
       // It ended right after the capture: afterCrash() goes on from this copy, there is no newer one.
       discard(w.last);
@@ -683,6 +733,9 @@ export function createWindow({ gui, name, cli, workDir, idleMs, env, host }) {
 
   async function afterCrash(w) {
     try {
+      const { link } = w.sess ?? {};
+      // Older than what the session knows, the copy only lacks something; the note says so.
+      if (link && w.last.byPerson && isNew(link, w.last) && w.last.revision >= link.known.revision) changedByPerson(link, w.last);
       w.sess?.link.notes.push(`The window ended unexpectedly; the project continues headless from a copy taken ${copyAge(w)} s earlier, changes after it may be missing. Inspect the project before you go on.`);
       await handOver(w, w.last);
     } finally {

@@ -13,7 +13,8 @@ import path from "node:path";
 
 import { renderBlocks } from "../blocks.mjs";
 import { loadContract } from "../gui/contract.mjs";
-import { InputFilter } from "../gui/rfb.mjs";
+import { personChanged, replaced, takeChange } from "../gui/documents.mjs";
+import { InputFilter, SIZE_ENCODINGS } from "../gui/rfb.mjs";
 import { COMMON, EDITOR, GUI, HANDSHAKE, KEY, TOKEN, UI_TOKEN, VIEWER, WEB, delay, running, socket, startPlugin, waitFor, withPlugin } from "./plugin.mjs";
 
 const SOCKETS = ["/vnc", "/audio", "/status"];
@@ -307,6 +308,197 @@ describe("person and agent", () => {
   }));
 });
 
+describe("another project opened by a person", () => {
+  const plain = /^A person changed the project/;
+  // A session with the project "Untitled" in p.fake, shown in the window.
+  const opened = async (plugin) => {
+    const s = await plugin.session();
+    const file = path.join(plugin.work, "p.fake");
+    await s.call("add", { item: "a" });
+    await s.call("save", { path: file });
+    await plugin.open();
+    return { s, file };
+  };
+  const other = (plugin) => {
+    const file = path.join(plugin.work, "other.fake");
+    fs.writeFileSync(file, JSON.stringify({ items: ["o"], name: "Other" }));
+    return file;
+  };
+  const was = (from, to) => (text) => assert.ok(text?.startsWith(`The project open in the FakeCraft window was ${from}, now it is ${to}.`), text);
+
+  test("without a file: name and path of both, once", withPlugin({}, async (plugin) => {
+    const { s, file } = await opened(plugin);
+    await plugin.person("open_demo");
+    const seen = await s.call("inspect");
+    was(`"Untitled" ("${file}")`, '"Demo" (not saved to a file)')(seen.changed);
+    assert.equal((await s.call("inspect")).changed, undefined);
+    assert.deepEqual(JSON.parse(fs.readFileSync(file)).items, ["a"]);
+  }));
+
+  test("from a file, after more than one exchange", withPlugin({}, async (plugin) => {
+    const { s, file } = await opened(plugin);
+    await plugin.person("open_demo");
+    await delay(300);
+    await plugin.person("open", { path: other(plugin) });
+    was(`"Untitled" ("${file}")`, `"Other" ("${other(plugin)}")`)((await s.call("inspect")).changed);
+  }));
+
+  for (const [what, end] of [
+    ["a close", (plugin) => plugin.close()],
+    ["a crash", async (plugin) => {
+      // The next copy is taken after input or a call.
+      const vnc = await socket(plugin, "vnc");
+      vnc.send(Buffer.concat([HANDSHAKE, KEY]));
+      await delay(3_000);
+      vnc.terminate();
+      process.kill(plugin.appPid(), "SIGKILL");
+      await plugin.reaches("error");
+    }],
+  ]) {
+    test(`told after ${what} of the window`, withPlugin({}, async (plugin) => {
+      const { s, file } = await opened(plugin);
+      await plugin.person("open_demo");
+      await end(plugin);
+      const seen = await s.call("inspect");
+      was(`"Untitled" ("${file}")`, '"Demo" (not saved to a file)')(seen.changed);
+      assert.deepEqual([seen.json.items, seen.json.path], [["demo"], null]);
+      assert.equal((await s.call("inspect")).changed, undefined);
+    }));
+  }
+
+  test("an empty one in place of unsaved work", withPlugin({}, async (plugin) => {
+    const s = await plugin.session();
+    await s.call("add", { item: "a" });
+    await plugin.open();
+    await plugin.person("new_project");
+    was('"Untitled" (not saved to a file)', '"Untitled" (not saved to a file)')((await s.call("inspect")).changed);
+  }));
+
+  test("during a call of the agent", withPlugin({}, async (plugin) => {
+    const { s, file } = await opened(plugin);
+    const vnc = await socket(plugin, "vnc");
+    vnc.send(HANDSHAKE);
+    // Takes a while and names neither a file nor a command that opens a project.
+    const call = s.call("batch", { steps: [{ id: "wait", params: { ms: 1_000 } }] });
+    await delay(400);
+    vnc.send(KEY);
+    await plugin.person("open_demo");
+    was(`"Untitled" ("${file}")`, '"Demo" (not saved to a file)')((await call).changed);
+    vnc.terminate();
+  }));
+
+  test("during an export that waits, which names a file", withPlugin({}, async (plugin) => {
+    const { s, file } = await opened(plugin);
+    const vnc = await socket(plugin, "vnc");
+    vnc.send(HANDSHAKE);
+    const call = s.call("export", { path: path.join(plugin.work, "out.mp4"), wait: true, ms: 1_000 });
+    await delay(400);
+    vnc.send(KEY);
+    await plugin.person("open_demo");
+    was(`"Untitled" ("${file}")`, '"Demo" (not saved to a file)')((await call).changed);
+    assert.equal((await s.call("inspect")).changed, undefined);
+    vnc.terminate();
+  }));
+
+  test("while calls of the agent overlap: once, unless one of them opens it", withPlugin({}, async (plugin) => {
+    const { s, file } = await opened(plugin);
+    const vnc = await socket(plugin, "vnc");
+    vnc.send(HANDSHAKE);
+    const wait = () => s.call("batch", { steps: [{ id: "wait", params: { ms: 1_500 } }] });
+    let long = wait();
+    await delay(400);
+    vnc.send(KEY);
+    await plugin.person("open_demo");
+    was(`"Untitled" ("${file}")`, '"Demo" (not saved to a file)')((await s.call("inspect")).changed);
+    assert.equal((await long).changed, undefined);
+
+    long = wait();
+    await delay(400);
+    vnc.send(KEY);
+    await delay(100);
+    assert.equal((await s.call("open", { path: other(plugin) })).changed, undefined);
+    assert.equal((await long).changed, undefined);
+    assert.equal((await s.call("inspect")).changed, undefined);
+    vnc.terminate();
+  }));
+
+  test("right before calls that overlap: once", withPlugin({}, async (plugin) => {
+    const { s, file } = await opened(plugin);
+    const once = (answers) => {
+      const told = answers.map((a) => a.changed).filter(Boolean);
+      assert.equal(told.length, 1, JSON.stringify(told));
+      was(`"Untitled" ("${file}")`, '"Demo" (not saved to a file)')(told[0]);
+    };
+    const vnc = await socket(plugin, "vnc");
+    vnc.send(Buffer.concat([HANDSHAKE, KEY]));
+    await plugin.person("open_demo");
+    await delay(300);
+    once(await Promise.all([s.call("inspect"), s.call("inspect")]));
+    assert.equal((await s.call("inspect")).changed, undefined);
+
+    // The click comes before the calls, the project only while they run.
+    await s.call("open", { path: file });
+    const wait = () => s.call("batch", { steps: [{ id: "wait", params: { ms: 1_000 } }] });
+    vnc.send(KEY);
+    await delay(100);
+    const calls = [wait(), wait()];
+    await delay(400);
+    await plugin.person("open_demo");
+    once(await Promise.all(calls));
+    assert.equal((await s.call("inspect")).changed, undefined);
+    vnc.terminate();
+  }));
+
+  test("a crash during an export does not lose it", withPlugin({}, async (plugin) => {
+    const { s, file } = await opened(plugin);
+    const vnc = await socket(plugin, "vnc");
+    vnc.send(HANDSHAKE);
+    const call = s.call("export", { path: path.join(plugin.work, "out.mp4"), wait: true, ms: 8_000 });
+    await delay(400);
+    vnc.send(KEY);
+    await plugin.person("open_demo");
+    await delay(3_000);
+    vnc.terminate();
+    process.kill(plugin.appPid(), "SIGKILL");
+    const seen = await call;
+    assert.match(seen.text, /ended during this call/);
+    was(`"Untitled" ("${file}")`, '"Demo" (not saved to a file)')(seen.changed);
+  }));
+
+  test("saving under another name and the agent's own steps are none", withPlugin({}, async (plugin) => {
+    const { s, file } = await opened(plugin);
+    await plugin.person("save", { path: path.join(plugin.work, "renamed.fake") });
+    assert.match((await s.call("inspect")).changed, plain);
+    await plugin.person("add", { item: "b" });
+    assert.match((await s.call("inspect")).changed, plain);
+    await s.call("save");
+    for (const [name, args] of [["open", { path: file }], ["new_project", { id: "newProject" }], ["open", { path: other(plugin) }]]) {
+      assert.equal((await s.call(name, args)).changed, undefined, name);
+      assert.equal((await s.call("inspect")).changed, undefined, name);
+    }
+  }));
+
+  test("how it is told apart and described", () => {
+    const a = { name: "a", path: "/work/a.fake", revision: 5, dirty: true };
+    assert.equal(replaced(a, { ...a, name: "b", path: "/work/b.fake", dirty: false }), false, "saved as");
+    assert.equal(replaced({ ...a, name: "stored" }, { ...a, revision: 6 }), false, "saved again, now named after its file");
+    assert.equal(replaced({ ...a, path: null }, { ...a, path: null, revision: 6 }), false, "edited");
+    assert.equal(replaced({ ...a, path: null, dirty: false }, { ...a, path: null, revision: 6, dirty: false }), false, "edited and undone");
+
+    const link = {};
+    assert.equal(takeChange(link, "X"), null);
+    const long = { ...a, name: `"${"n".repeat(500)}`, path: null, draft: "/work/a-window.fake" };
+    personChanged(link, long, { ...a, name: "two\nlines", path: null }, true);
+    const text = takeChange(link, "X");
+    assert.ok(text.includes(`was "\\"${"n".repeat(99)}…" (not saved, kept in "/work/a-window.fake"), now it is "two\\nlines" (not saved to a file).`), text);
+    // There and back again.
+    personChanged(link, a, long, true);
+    personChanged(link, long, a, true);
+    assert.match(takeChange(link, "X"), plain);
+    assert.equal(takeChange(link, "X"), null);
+  });
+});
+
 describe("sessions", () => {
   test("the window moves to the session that works, but not away from a person", withPlugin({}, async (plugin) => {
     const [a, b] = [await plugin.session(), await plugin.session()];
@@ -495,7 +687,7 @@ describe("access", () => {
       for (const byte of KEY) vnc.send(Buffer.from([byte]));
       const request = Buffer.from([3, 0, 0, 0, 0, 0, 0, 1, 0, 1]);
       vnc.send(request);
-      const expected = Buffer.concat([HANDSHAKE, ...(passes ? [KEY] : []), request]);
+      const expected = Buffer.concat([HANDSHAKE, SIZE_ENCODINGS, ...(passes ? [KEY] : []), request]);
       await waitFor(() => fs.existsSync(received) && fs.statSync(received).size >= expected.length, "the messages");
       assert.deepEqual(fs.readFileSync(received), expected);
       vnc.terminate();
@@ -638,12 +830,13 @@ describe("input filter", () => {
     qemuKey: Buffer.concat([Buffer.from([255, 0]), Buffer.alloc(10)]),
   };
   const all = Buffer.concat([HANDSHAKE, ...Object.values(messages)]);
+  const passed = Buffer.concat([HANDSHAKE, SIZE_ENCODINGS, ...Object.values(messages)]);
   const input = new Set(["key", "pointer", "cut", "extendedCut", "resize", "qemuKey"]);
-  const seen = Buffer.concat([HANDSHAKE, ...Object.entries(messages).filter(([name]) => !input.has(name)).map(([, m]) => m)]);
+  const seen = Buffer.concat([HANDSHAKE, SIZE_ENCODINGS, ...Object.entries(messages).filter(([name]) => !input.has(name)).map(([, m]) => m)]);
 
   for (const size of [1, 3, 7, all.length]) {
     test(`chunks of ${size} bytes`, () => {
-      for (const [readOnly, expected] of [[true, seen], [false, all]]) {
+      for (const [readOnly, expected] of [[true, seen], [false, passed]]) {
         let inputs = 0;
         const filter = new InputFilter({ readOnly, onInput: () => inputs++ });
         const out = [];
@@ -653,6 +846,14 @@ describe("input filter", () => {
       }
     });
   }
+
+  test("the end of the handshake and the encodings leave together", () => {
+    for (const readOnly of [true, false]) {
+      const filter = new InputFilter({ readOnly, onInput() {} });
+      assert.deepEqual(filter.push(HANDSHAKE.subarray(0, 13)), HANDSHAKE.subarray(0, 13));
+      assert.deepEqual(filter.push(HANDSHAKE.subarray(13)), Buffer.concat([HANDSHAKE.subarray(13), SIZE_ENCODINGS]));
+    }
+  });
 
   test("an unknown message ends the connection", () => {
     const filter = new InputFilter({ readOnly: true, onInput() {} });
