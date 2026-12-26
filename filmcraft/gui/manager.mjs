@@ -41,7 +41,7 @@ export function createWindow({ gui, name, cli, workDir, idleMs, env, host }) {
   const contract = loadContract(env, { web: Boolean(gui.web) });
   const stateDir = env.CRAFT_GUI_DIR || path.join(os.homedir(), ".craft-window");
   const documents = createDocuments({ gui, stateDir, workDir, host });
-  const { ask, inspect, capture, discard, startWith, undoSwap, headlessWith, keepInWork } = documents;
+  const { ask, inspect, capture, discard, isBlank, isKept, startWith, undoSwap, show, openIn, headlessWith, keepInWork, keepTabs } = documents;
   const files = createFiles({ workDir, log });
   const sessions = new Set(); // sessions adopted from the host, each with `link` = { backend, active, gate, … }
   let requested = false; // WorkMux has the window open
@@ -64,7 +64,7 @@ export function createWindow({ gui, name, cli, workDir, idleMs, env, host }) {
   async function startBridge({ port, token, env: appEnv }) {
     const transport = new StdioClientTransport({
       command: cli,
-      args: ["mcp", ...gui.bridge.args.map((a) => a.replace("{port}", port))],
+      args: ["mcp", ...gui.bridge.args.map((a) => a.replace("{port}", port).replace("{work}", workDir))],
       cwd: workDir,
       env: { ...appEnv, [gui.bridge.tokenEnv]: token },
       stderr: "pipe",
@@ -106,7 +106,7 @@ export function createWindow({ gui, name, cli, workDir, idleMs, env, host }) {
       if (!go()) return done(null);
       if (!link.active) {
         const release = closeGate(link);
-        if (!exports) return done(release);
+        if (!exports || !gui.calls.jobs) return done(release);
         const jobs = await ask(link.backend, "jobs").catch((err) => {
           done(release)();
           throw err;
@@ -231,6 +231,7 @@ export function createWindow({ gui, name, cli, workDir, idleMs, env, host }) {
 
   // Remembers the files that a job started by the agent writes after the call: {"job": 1, "path": …}, also in a batch.
   function noteOutputs(result) {
+    if (!gui.jobStarted) return;
     const walk = (node) => {
       if (!node || typeof node !== "object") return;
       if (gui.jobStarted in node && typeof node.path === "string") files.agentOutput(node.path);
@@ -243,6 +244,7 @@ export function createWindow({ gui, name, cli, workDir, idleMs, env, host }) {
   const openDialog = async (w) => (w.desktop.fileDialogs().length ? "a file dialog" : appDialog(w.backend));
 
   async function appDialog(backend) {
+    if (!gui.calls.ui) return null;
     const ui = await ask(backend, "ui");
     const found = gui.dialogs.find((keys) => at(ui, keys) != null);
     return found ? (at(ui, `${found}.command`) ?? found.split(".").at(-1)) : null;
@@ -260,7 +262,7 @@ export function createWindow({ gui, name, cli, workDir, idleMs, env, host }) {
   // Commands that would discard unsaved work ask in the window instead of failing: {"dialog": ...}, also in a batch.
   // The dialog is cancelled and the agent gets this answer; null = the command opened none.
   async function cancelledDialog(backend, result, dialogOpen = () => appDialog(backend), closeOthers = () => {}) {
-    if (!result.content?.some((c) => c.text?.includes(`"${gui.dialogResult}"`)) || !(await dialogOpen())) return null;
+    if (!gui.dialogResult || !result.content?.some((c) => c.text?.includes(`"${gui.dialogResult}"`)) || !(await dialogOpen())) return null;
     closeOthers();
     await ask(backend, "dismiss");
     return textResult(`${name} opened a dialog in the window instead of running the command; it was cancelled. Pass every parameter the command needs, and save the project first when the command closes it. Answer of the command: ${result.content.map((c) => c.text ?? "").join(" ").slice(0, 2_000)}`);
@@ -285,8 +287,40 @@ export function createWindow({ gui, name, cli, workDir, idleMs, env, host }) {
     return null;
   }
 
+  const commandId = (args) => args?.id ?? args?.command;
+
+  // Does this call run nothing but `gui.exports`?
+  function onlyExports(args) {
+    const steps = Array.isArray(args?.steps) ? args.steps : [args];
+    return Boolean(gui.exports) && steps.length > 0 && steps.every((step) => gui.exports.includes(commandId(step)));
+  }
+
+  // Runs an export on a copy of the project in a headless engine of its own: the window answers no call for longer than
+  // about a minute, and the person would wait with it.
+  async function exportCopy(w, request, schema, options) {
+    let doc = null;
+    let backend = null;
+    try {
+      try {
+        doc = await capture(w.backend, true);
+        backend = await host.startBackend();
+        await openIn(backend, doc);
+      } catch (err) {
+        log(`cannot copy the project for an export: ${err.message}`);
+        return textResult(`The project in the ${name} window could not be copied for the export (${err.message}). Nothing was exported. Repeat the call.`);
+      }
+      return await backend.client.request(request, schema, options).catch((err) => {
+        if (err.code !== ErrorCode.ConnectionClosed) throw err;
+        return textResult(`The ${name} engine ended during this export; its files may be incomplete. The project in the window is as it was.`);
+      });
+    } finally {
+      if (backend) await retire(backend);
+      discard(doc);
+    }
+  }
+
   // Commands and tools that open another project; a project the agent saves elsewhere has its path in the call.
-  const openers = [...gui.discardCommands, ...[gui.calls.open, gui.calls.openAsNew].map((c) => c.arguments?.id ?? c.name)];
+  const openers = [...gui.discardCommands, ...[gui.calls.open, gui.calls.openAsNew].filter(Boolean).map((c) => commandId(c.arguments) ?? c.name)];
   const mayHaveOpened = (params, file) => discards(params, openers) || (Boolean(file) && someText(params, (v) => path.resolve(workDir, v) === file));
 
   // Is `state` another project that a person opened while calls of the agent run? They were at work since the
@@ -312,9 +346,12 @@ export function createWindow({ gui, name, cli, workDir, idleMs, env, host }) {
     try {
       const refused = await refusal(w, link, request.params?.arguments).catch((err) => {
         if (err.code === ErrorCode.ConnectionClosed) throw err;
+        // One that opened right after the check can keep the application from answering.
+        if (w.desktop.fileDialogs().length) return dialogText("a file dialog");
         return `The ${name} window does not answer (${err.message}). Nothing was done. Try again later, or ask the person to close the window.`;
       });
       if (refused) return textResult(refused);
+      if (onlyExports(request.params?.arguments)) return await exportCopy(w, request, schema, options);
       running.sent = true;
       const result = await client.request(request, schema, options);
       const cancelled = await cancelledDialog(w.backend, result, () => openDialog(w), () => w.desktop.closeFileDialogs());
@@ -355,18 +392,19 @@ export function createWindow({ gui, name, cli, workDir, idleMs, env, host }) {
     if (win !== w || w.dead || w.closing) return;
     if (w.copying) return scheduleCopy(w);
     w.copying = true;
+    const taken = Date.now();
     try {
       const state = await inspect(w.backend);
       warnReadOnly(state.path);
       const { link } = w.sess ?? {};
-      const byPerson = link ? (link.active ? openedDuringCalls(w, link, state) : isNew(link, state)) : state.revision > gui.untouchedRevision;
+      const byPerson = link ? (link.active ? openedDuringCalls(w, link, state) : isNew(link, state)) : !isBlank(w.backend, state);
       if (byPerson) w.personTouched = true;
       if (!state.dirty) w.personTouched = false;
       if (state.dirty === w.last.dirty && version(state) === version(w.last)) {
         w.last.time = Date.now();
         return;
       }
-      const doc = { ...(await capture(w.backend, true)), byPerson, time: Date.now() };
+      const doc = { ...(await capture(w.backend, true)), byPerson, taken, time: Date.now() };
       const old = win === w && !w.dead ? w.last : doc;
       if (old !== doc) w.last = doc;
       discard(old);
@@ -459,12 +497,20 @@ export function createWindow({ gui, name, cli, workDir, idleMs, env, host }) {
       else doc = { path: null, name: "", revision: 0, file: null, untouched: true, saved: false, dirty: false };
       await desktop.start(startWith(doc));
       w.backend = await startBridge(desktop);
+      const notes = [];
+      if (gui.autosave) {
+        await opened(w.backend, { untouched: true });
+        notes.push(...(await show(w.backend, doc)));
+      }
       const shown = await opened(w.backend, doc);
       w.last = { ...doc, time: Date.now() };
       desktop.onexit = (reason) => lost(w, reason);
       w.backend.client.onclose = () => lost(w, "the bridge to the window ended");
       win = w;
-      if (sess && sessions.has(sess)) await take(sess, w, shown);
+      if (sess && sessions.has(sess)) {
+        await take(sess, w, shown);
+        sess.link.notes.push(...notes);
+      }
       else w.sess = null;
       if (orphan) {
         w.personTouched = !doc.untouched && !doc.saved;
@@ -670,8 +716,8 @@ export function createWindow({ gui, name, cli, workDir, idleMs, env, host }) {
       if (w.endedBy) lost(w, w.endedBy);
       throw err;
     }
+    await end(w, doc);
     discard(doc);
-    await end(w);
   }
 
   // Gives the document of the window to its session, or to /work when there is none.
@@ -695,19 +741,35 @@ export function createWindow({ gui, name, cli, workDir, idleMs, env, host }) {
         sess.link.client.onclose?.();
       }
     }
-    if (doc.untouched || doc.saved) return;
+    if (isKept(doc)) return;
     const start = Date.now();
     const file = keepInWork(doc);
     if (personUnsaved) files.savedForPerson(file, start);
     log(`the window had unsaved work and no session, kept as ${file}`);
   }
 
-  async function end(w) {
+  // `doc` is the document of the window that already has its place.
+  async function end(w, doc) {
     clearTimeout(w.copyTimer);
     win = null;
     await retire(w.backend);
     await w.desktop.stop();
+    keepOthers(w, doc);
     discard(w.last);
+  }
+
+  // Unsaved projects the window had open besides `doc` become files in /work.
+  function keepOthers(w, doc) {
+    const start = Date.now();
+    try {
+      const kept = keepTabs(doc);
+      if (!kept.length) return;
+      for (const file of kept) files.savedForPerson(file, start);
+      log(`the window had more unsaved projects, kept as ${kept.join(", ")}`);
+      w.sess?.link.notes.push(`The window also had unsaved projects a person left in other tabs, or newer than the copy after a crash; they were saved as ${kept.join(", ")}.`);
+    } catch (err) {
+      log(`cannot keep the unsaved projects of the window: ${err.message}`);
+    }
   }
 
   // The application, the X server or the bridge ended by itself.
@@ -735,11 +797,11 @@ export function createWindow({ gui, name, cli, workDir, idleMs, env, host }) {
     try {
       const { link } = w.sess ?? {};
       // Older than what the session knows, the copy only lacks something; the note says so.
-      if (link && w.last.byPerson && isNew(link, w.last) && w.last.revision >= link.known.revision) changedByPerson(link, w.last);
+      if (link && w.last.byPerson && isNew(link, w.last) && w.last.taken >= link.knownAt) changedByPerson(link, w.last);
       w.sess?.link.notes.push(`The window ended unexpectedly; the project continues headless from a copy taken ${copyAge(w)} s earlier, changes after it may be missing. Inspect the project before you go on.`);
       await handOver(w, w.last);
     } finally {
-      await end(w);
+      await end(w, w.last);
       w.release();
       w.isRecovered();
     }
@@ -753,13 +815,13 @@ export function createWindow({ gui, name, cli, workDir, idleMs, env, host }) {
     try {
       release = await quiet(sess.link, () => !w.dead && wanted && sessions.has(sess));
       if (!release) return true;
-      if ((await inspect(sess.link.backend)).revision > gui.untouchedRevision) {
+      if (!isBlank(sess.link.backend, await inspect(sess.link.backend))) {
         if (await holdsPerson(w)) return false;
         w.moveTo = sess;
         return true;
       }
       const shown = w.browser ? w.browser.state() : await inspect(w.backend);
-      if (w.browser ? !shown.untouched : shown.revision > gui.untouchedRevision) sess.link.notes.push(`A person has the ${name} window open and this session works in it: the project there is open, inspect it first.`);
+      if (w.browser ? !shown.untouched : !isBlank(w.backend, shown)) sess.link.notes.push(`A person has the ${name} window open and this session works in it: the project there is open, inspect it first.`);
       await take(sess, w, shown);
       return true;
     } catch (err) {

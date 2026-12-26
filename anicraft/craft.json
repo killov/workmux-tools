@@ -2,13 +2,66 @@
   "app": "anicraft",
   "name": "AniCraft",
   "repo": "storytold/anicraft",
-  "version": "0.2.1",
+  "version": "0.3.0",
   "sha256": {
-    "x86_64": "8e0321581daa591fd812b6cecccaf06a56688b2c5a6c624cbd3fee6553f403a4",
-    "aarch64": "e6f434250596bc1677617c895d2f4719e9bccc7fd60b371b442dd48ad435d5ca"
+    "x86_64": "764c5950435a77f84322456edebbba76dd93e274bfce1e05e90a9ce247a28d08",
+    "aarch64": "13d621cac4cf37fcf96159d3f27f0e77314fba208e6e80c2ee398d0c9f53f842"
   },
   "aptPackages": ["ffmpeg"],
   "hideTools": [],
   "callTimeoutMs": 600000,
-  "engineRoots": false
+  "gui": {
+    "port": 8081,
+    "command": "anicraft",
+    "args": ["--control", "{port}"],
+    "bridge": { "args": ["--bridge", "{port}", "--automation-read-root", "{work}", "--automation-write-root", "{work}"], "tokenEnv": "ANICRAFT_CONTROL_TOKEN" },
+    "extension": "anicraft",
+    "autosave": { "path": "original", "name": "name", "time": "saved_at", "tabs": ".config/anicraft/Recovery" },
+    "calls": {
+      "inspect": { "name": "anicraft_run_script", "arguments": { "steps": [{ "command": "doc.info" }, { "command": "publish.settings_get" }] } },
+      "saveCopy": { "name": "anicraft_run", "arguments": { "command": "file.autosave", "params": { "dir": "{dir}", "session": "{session}" } } },
+      "new": { "name": "anicraft_run_script", "arguments": { "steps": [{ "command": "file.new", "params": { "confirm": true } }, { "command": "draw.object_drawing", "params": { "on": true } }] } },
+      "open": { "name": "anicraft_run", "arguments": { "command": "file.open", "params": { "path": "{path}", "confirm": true } } },
+      "recover": { "name": "anicraft_run", "arguments": { "command": "file.recover", "params": { "dir": "{dir}", "session": "{session}", "confirm": true } } }
+    },
+    "state": {
+      "folder": "results.1.folder",
+      "name": "results.1.name",
+      "revision": "results.0.state",
+      "dirty": "results.0.dirty",
+      "stage": "results.0.stage",
+      "scenes": "results.0.scenes"
+    },
+    "sameDocument": ["path", "stage", "scenes"],
+    "untouchedRevision": 1,
+    "context": {
+      "keys": { "scene": "results.0.scene", "frame": "results.0.frame", "layer": "results.0.layer", "selection": "results.0.selection" },
+      "inside": "results.0.editing",
+      "restore": [
+        { "name": "anicraft_run", "arguments": { "command": "scene.select", "params": { "scene": "{scene}" } } },
+        { "name": "anicraft_run", "arguments": { "command": "timeline.goto", "params": { "frame": "{frame}" } } },
+        { "name": "anicraft_run", "arguments": { "command": "layer.select", "params": { "layer": "{layer}" } } },
+        { "name": "anicraft_run", "arguments": { "command": "element.select", "params": { "ids": "{selection}" } } }
+      ]
+    },
+    "exports": [
+      "file.export_video",
+      "file.export_gif",
+      "file.export_apng",
+      "file.export_webp",
+      "file.export_png_sequence",
+      "file.export_svg_sequence",
+      "file.export_sprite_sheet",
+      "file.export_lottie",
+      "file.export_html",
+      "file.export_audio",
+      "file.export_plugin",
+      "file.publish"
+    ],
+    "discardCommands": ["file.new", "file.new_sample", "file.new_from_template", "file.open", "file.open_recent", "file.recover"],
+    "settings": {
+      ".config/anicraft/prefs.json": { "start_screen": false, "desktop_offered": true, "autosave": true, "autosave_edits": 1 }
+    },
+    "blockedHosts": ["api.github.com", "github.com"]
+  }
 }

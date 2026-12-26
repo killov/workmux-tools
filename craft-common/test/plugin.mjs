@@ -49,6 +49,29 @@ export const GUI = {
   discardCommands: ["newProject"],
 };
 
+// An application with documents in tabs that moves them through its own autosave (fake-tabs-engine.mjs).
+export const TABS = {
+  port: 8081,
+  command: "fakecraft",
+  args: ["--control", "{port}", "--tabs"],
+  bridge: { args: ["--bridge", "127.0.0.1:{port}", "--root", "{work}"], tokenEnv: "FAKECRAFT_CONTROL_TOKEN" },
+  extension: "fake",
+  autosave: { path: "original", name: "name", time: "saved_at", tabs: "recovery" },
+  calls: {
+    inspect: tool("inspect"),
+    saveCopy: tool("autosave", { dir: "{dir}", session: "{session}" }),
+    new: tool("new", { confirm: true }),
+    open: tool("open", { path: "{path}", confirm: true }),
+    recover: tool("recover", { dir: "{dir}", session: "{session}", confirm: true }),
+  },
+  state: { folder: "folder", name: "name", revision: "state", dirty: "dirty", items: "items" },
+  sameDocument: ["path", "items"],
+  untouchedRevision: 1,
+  context: { keys: { cursor: "cursor" }, inside: "editing", restore: [tool("set_cursor", { cursor: "{cursor}" })] },
+  exports: ["export"],
+  discardCommands: ["new", "open", "recover"],
+};
+
 // The version in the browser, for plugins started with `web: WEB`.
 export const WEB = {
   sha256: "0".repeat(64),
@@ -92,14 +115,14 @@ export const running = (dir, name) =>
     .filter(Boolean)
     .map(Number);
 
-export async function startPlugin({ prepare, env = {}, web } = {}) {
+export async function startPlugin({ prepare, env = {}, web, gui = GUI } = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "fakewindow-"));
   const work = path.join(dir, "work");
   const state = path.join(dir, "state");
   fs.writeFileSync(path.join(dir, "server.mjs"), renderBlocks(fs.readFileSync(path.join(COMMON, "server.mjs"), "utf8"), ["gui"]));
   fs.symlinkSync(path.join(COMMON, "node_modules"), path.join(dir, "node_modules"));
   fs.symlinkSync(path.join(COMMON, "gui"), path.join(dir, "gui"));
-  fs.writeFileSync(path.join(dir, "craft.json"), JSON.stringify({ app: "fakecraft", name: "FakeCraft", hideTools: ["^ui$"], callTimeoutMs: 10_000, gui: { ...GUI, web } }));
+  fs.writeFileSync(path.join(dir, "craft.json"), JSON.stringify({ app: "fakecraft", name: "FakeCraft", hideTools: ["^ui$"], callTimeoutMs: 10_000, mcpArgs: gui === TABS ? ["--tabs"] : [], gui: { ...gui, web } }));
   for (const d of ["bin", "work", "state"]) fs.mkdirSync(path.join(dir, d));
   for (const name of ["fakecraft-cli", "fakecraft", "Xvnc", "openbox", "pulseaudio", "parec"]) fs.symlinkSync(FAKE, path.join(dir, "bin", name));
   // The window looks for a process of this name.

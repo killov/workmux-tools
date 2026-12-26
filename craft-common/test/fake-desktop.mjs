@@ -4,7 +4,7 @@
 //   fakecraft --control <port> …               the desktop app; a person's steps come as JSON lines on $HOME/person. With a
 //                                              real display "main window" shows one (desktop.test.mjs)
 //   Xvnc, openbox, pulseaudio, parec           just enough to be started, connected to and stopped
-// The CLI talks to the app like FilmCraft's: {id, token, method, params} -> {id, ok, result | error}, one line each.
+// With --tabs both have the engine of fake-tabs-engine.mjs. The CLI talks to the app like FilmCraft's: {id, token, method, params} -> {id, ok, result | error}, one line each.
 
 import { spawn } from "node:child_process";
 import fs from "node:fs";
@@ -13,12 +13,15 @@ import path from "node:path";
 import { createInterface } from "node:readline";
 
 import { Engine } from "./fake-engine.mjs";
+import { TabsEngine } from "./fake-tabs-engine.mjs";
 
 const me = path.basename(process.argv[1]);
 const args = process.argv.slice(2);
 const option = (name) => (args.includes(name) ? args[args.indexOf(name) + 1] : undefined);
 
-const TOOLS = ["inspect", "add", "save", "save_copy", "open", "new_from", "mark_dirty", "write", "new_project", "open_demo", "export", "jobs", "ui", "dismiss", "set_cursor", "run", "batch"];
+const newEngine = (inWindow) => (args.includes("--tabs") ? new TabsEngine({ inWindow, root: option("--automation-write-root") }) : new Engine(inWindow));
+
+const TOOLS = ["inspect", "add", "save", "save_copy", "open", "new_from", "mark_dirty", "write", "new_project", "open_demo", "export", "jobs", "ui", "dismiss", "set_cursor", "run", "batch", "autosave", "recover", "new", "undo", "edit_inside"];
 
 // Like FilmCraft's CLI: a connection for the request, and the whole request once more when that connection fails.
 async function bridge(host, port, method, params) {
@@ -53,7 +56,7 @@ async function cli() {
     run = (name, params) => bridge(host, Number(port), name, params ?? {});
   } else {
     await new Promise((resolve) => setTimeout(resolve, Number(process.env.FAKECRAFT_START_MS ?? 0)));
-    const engine = new Engine(false);
+    const engine = newEngine(false);
     run = (name, params) => engine.run(name, params);
   }
   const server = new Server({ name: "fakecraft", version: "0.0.0" }, { capabilities: { tools: {} } });
@@ -75,13 +78,13 @@ async function cli() {
 }
 
 function app() {
-  const engine = new Engine(true);
+  const engine = newEngine(true);
   const { HOME, FAKECRAFT_CONTROL_TOKEN } = process.env;
   if (args.includes("--recover")) {
     const session = JSON.parse(fs.readFileSync(path.join(HOME, "recovery", "workmux", "session.json"), "utf8"));
     engine.load(path.join(HOME, "recovery", "workmux", "snapshot.fake"), session.projectPath);
     engine.dirty = true;
-  } else if (!args.includes("--empty")) engine.load(args.at(-1));
+  } else if (!args.includes("--empty") && !args.includes("--tabs")) engine.load(args.at(-1));
 
   const lines = (socket, answer) => createInterface({ input: socket }).on("line", async (line) => socket.write(`${JSON.stringify(await answer(JSON.parse(line)))}\n`));
   net

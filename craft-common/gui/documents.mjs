@@ -2,7 +2,8 @@
 // that copy on the other side under the document's own path. The person's or the agent's file is never written.
 //
 // Everything here follows the `gui` key of craft.json: which tool calls inspect, copy and open a document, and how the
-// application starts with one.
+// application starts with one. With `gui.autosave` the application starts empty and gets the document through the tool
+// calls the headless engine gets it with: copies are autosaves of the application, opened by its own recovery.
 
 import { randomUUID } from "node:crypto";
 import fs from "node:fs";
@@ -15,6 +16,8 @@ import { freeFile, replaceFile } from "./files.mjs";
 export const QUERY_TIMEOUT_MS = 20_000;
 const MAX_NAME = 100;
 const MAX_PATH = 500;
+const COPY_DIR = ".workmux-window-"; // in /work, the engines write nowhere else
+const SESSION = "copy"; // name of the only autosave in such a folder
 
 /** Value under a dotted key; undefined when a step is missing. */
 export const at = (object, keys) => keys.split(".").reduce((o, k) => o?.[k], object);
@@ -77,6 +80,9 @@ export const sameBytes = (a, b) => fs.existsSync(a) && fs.readFileSync(a).equals
 export function createDocuments({ gui, stateDir, workDir, host }) {
   const { log } = host;
   const journal = path.join(stateDir, "swap.json");
+  const blanks = new WeakMap(); // backend -> revision of the empty document it was given
+  const located = new WeakMap(); // backend -> { folder, name, path } of its document, see locate()
+  const tabsDir = gui.autosave && path.join(stateDir, "home", gui.autosave.tabs);
 
   // One of `gui.calls` as JSON; an error answer of the engine throws.
   const ask = (backend, call, values = {}) => callTool(backend, call, fill(gui.calls[call], values));
@@ -86,31 +92,89 @@ export function createDocuments({ gui, stateDir, workDir, host }) {
     const result = await backend.client.request({ method: "tools/call", params }, CallToolResultSchema, { timeout: QUERY_TIMEOUT_MS });
     if (result.isError) throw new Error(`${call}: ${(result.content ?? []).map((c) => c.text ?? "").join(" ")}`);
     const json = resultJson(result);
-    const dialog = json && at(json, gui.dialogResult);
+    const dialog = json && gui.dialogResult && at(json, gui.dialogResult);
     if (typeof dialog === "string") throw new Error(`${call}: the application asks in the dialog ${dialog}`);
     return json;
   }
 
   async function inspect(backend) {
     const json = await ask(backend, "inspect");
-    return Object.fromEntries(Object.entries(gui.state).map(([key, keys]) => [key, at(json, keys)]));
+    const pick = (keys) => Object.fromEntries(Object.entries(keys).map(([key, dotted]) => [key, at(json, dotted)]));
+    const state = pick(gui.state);
+    if (gui.autosave) state.path = await locate(backend, state);
+    if (gui.context) Object.assign(state, { context: pick(gui.context.keys), inside: at(json, gui.context.inside) });
+    return state;
+  }
+
+  // Has nobody changed the empty document `backend` started with, or was given for the window?
+  const isBlank = (backend, { revision }) => (blanks.has(backend) ? revision === blanks.get(backend) : revision <= gui.untouchedRevision);
+
+  // Lets the application autosave its document and gives `take` the copy and what the application wrote about it.
+  async function autosave(backend, take) {
+    const dir = fs.mkdtempSync(path.join(workDir, COPY_DIR));
+    try {
+      await ask(backend, "saveCopy", { dir, session: SESSION });
+      const session = JSON.parse(fs.readFileSync(path.join(dir, `${SESSION}.json`), "utf8"));
+      const docPath = session[gui.autosave.path];
+      return take({ document: path.join(dir, `${SESSION}.${gui.extension}`), session, path: docPath ? path.resolve(workDir, docPath) : null });
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  }
+
+  // The path of the document. `inspect` tells its folder and its name without the extension; the whole path is only in an
+  // autosave, which is made again when one of the two changed.
+  async function locate(backend, { folder, name }) {
+    if (!name) return null;
+    const known = located.get(backend);
+    if (known?.folder === folder && known.name === name) return known.path;
+    return autosave(backend, (copy) => remember(backend, { folder, name }, copy.path));
+  }
+
+  function remember(backend, { folder, name }, docPath) {
+    // Another document can have come in front meanwhile.
+    if (docPath && path.parse(docPath).name === name) located.set(backend, { folder, name, path: docPath });
+    return docPath;
+  }
+
+  // Copies the document to `file`. The state and the copy are two calls: a person may do something in between.
+  async function copyWithState(backend, file) {
+    for (let tries = 3, before = await inspect(backend); tries; tries--) {
+      const copy = await autosave(backend, ({ document, session, path: docPath }) => {
+        fs.copyFileSync(document, file);
+        return { session, path: docPath };
+      });
+      remember(backend, before, copy.path);
+      const state = await inspect(backend);
+      if (["revision", "folder", "name"].every((key) => state[key] === before[key])) return { ...state, ...copy };
+      before = state;
+    }
+    throw new Error("the project keeps changing while it is copied");
   }
 
   async function capture(backend, inWindow) {
-    const state = await inspect(backend);
     const file = path.join(stateDir, `copy-${randomUUID()}.${gui.extension}`);
-    await ask(backend, "saveCopy", { path: file });
+    let state;
+    if (gui.autosave) state = await copyWithState(backend, file);
+    else {
+      state = await inspect(backend);
+      await ask(backend, "saveCopy", { path: file });
+    }
     // In the window the application knows whether there is unsaved work. Headless the content decides: the file may have
     // been replaced under an engine that has nothing to save.
     const saved = Boolean(state.path) && fs.existsSync(state.path) && (inWindow ? !state.dirty : sameBytes(state.path, file));
-    return { ...state, file, saved, untouched: !state.path && state.revision <= gui.untouchedRevision };
+    return { ...state, file, saved, untouched: !state.path && isBlank(backend, state) };
   }
 
   const discard = (doc) => doc?.file && fs.rmSync(doc.file, { force: true });
 
-  // Arguments that make the application start with `doc`.
+  // Arguments that make the application start with `doc`; with `gui.autosave` it gets it from show().
   function startWith(doc) {
     const { recovery } = gui;
+    if (gui.autosave) {
+      fs.rmSync(tabsDir, { recursive: true, force: true });
+      return [];
+    }
     const dir = path.join(stateDir, "home", recovery.dir);
     // Nothing of an earlier window may be offered for recovery.
     fs.rmSync(path.dirname(dir), { recursive: true, force: true });
@@ -171,12 +235,47 @@ export function createDocuments({ gui, stateDir, workDir, host }) {
     }
   };
 
-  // Opens `doc` in the headless engine `backend`; returns what the agent has to know about it.
+  // Opens `doc` as unsaved under `docPath` (null: without a path) through the application's own recovery.
+  async function recover(backend, doc, docPath) {
+    const dir = fs.mkdtempSync(path.join(workDir, COPY_DIR));
+    try {
+      fs.copyFileSync(doc.file, path.join(dir, `${SESSION}.${gui.extension}`));
+      // The application drops the path of a copy older than the file; a time is in whole seconds.
+      const session = { ...doc.session, session: SESSION, [gui.autosave.path]: docPath, [gui.autosave.time]: Math.ceil(Date.now() / 1000) };
+      fs.writeFileSync(path.join(dir, `${SESSION}.json`), JSON.stringify(session));
+      await ask(backend, "recover", { dir, session: SESSION });
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  }
+
+  // Where the agent and the person were in the document; what is not there any more is left out.
+  async function restoreContext(backend, doc) {
+    if (!gui.context) return [];
+    for (const step of gui.context.restore) {
+      await callTool(backend, "context", fill(step, doc.context)).catch((err) => log(`cannot restore a part of the context: ${err.message}`));
+    }
+    return doc.inside?.length ? [`What was open for editing inside the project (${JSON.stringify(doc.inside).slice(0, MAX_PATH)}) was closed when the project moved; open it again before you go on there.`] : [];
+  }
+
+  // Puts `doc` into the application of the window, which has just started; returns what the agent has to know about it.
+  async function show(backend, doc) {
+    await ask(backend, "new");
+    blanks.set(backend, (await inspect(backend)).revision);
+    return openIn(backend, doc);
+  }
+
+  // Opens `doc` in `backend`, a headless engine or the window's (see show); returns what the agent has to know about it.
   async function openIn(backend, doc) {
     const notes = [];
     if (doc.untouched) return notes;
     let keepsPath = Boolean(doc.path) && inWork(doc.path);
     if (doc.path && !keepsPath) notes.push(`The project was saved to ${doc.path} in the window, outside ${workDir}; it is open without a path now, save it into ${workDir}.`);
+    if (gui.autosave) {
+      if (doc.saved && keepsPath) await ask(backend, "open", { path: doc.path });
+      else await recover(backend, doc, keepsPath ? doc.path : null);
+      return [...notes, ...(await restoreContext(backend, doc))];
+    }
     if (keepsPath) {
       try {
         if (doc.saved) await ask(backend, "open", { path: doc.path });
@@ -217,5 +316,34 @@ export function createDocuments({ gui, stateDir, workDir, host }) {
     return file;
   }
 
-  return { ask, callTool, inspect, capture, discard, startWith, undoSwap, openIn, headlessWith, baseName, keepInWork };
+  /** Would ending the engine with `doc` lose nothing? A clean document without a path is an empty or a sample one. */
+  const isKept = (doc) => doc.untouched || doc.saved || Boolean(gui.autosave && !doc.path && !doc.dirty);
+
+  // What the ended application left unsaved besides `doc`, the document it showed: its other tabs, and after a crash the
+  // same document when its own autosave is newer than the copy. Returns the files in /work it became.
+  function keepTabs(doc) {
+    if (!gui.autosave || !fs.existsSync(tabsDir)) return [];
+    const kept = [];
+    for (const entry of fs.readdirSync(tabsDir)) {
+      const { name: session, ext } = path.parse(entry);
+      const file = path.join(tabsDir, entry);
+      if (ext !== `.${gui.extension}` || (doc.file && sameBytes(file, doc.file))) continue;
+      let name = "";
+      try {
+        name = path.parse(JSON.parse(fs.readFileSync(path.join(tabsDir, `${session}.json`), "utf8"))[gui.autosave.name]).name;
+      } catch {
+        // The application ended before it wrote about the copy.
+      }
+      kept.push(keepInWork({ name, file }));
+    }
+    fs.rmSync(tabsDir, { recursive: true, force: true });
+    return kept;
+  }
+
+  // Copies that a killed container left behind.
+  if (gui.autosave && fs.existsSync(workDir)) {
+    for (const entry of fs.readdirSync(workDir)) if (entry.startsWith(COPY_DIR)) fs.rmSync(path.join(workDir, entry), { recursive: true, force: true });
+  }
+
+  return { ask, callTool, inspect, capture, discard, isBlank, isKept, startWith, undoSwap, show, openIn, headlessWith, baseName, keepInWork, keepTabs };
 }

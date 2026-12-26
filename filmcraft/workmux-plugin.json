@@ -1,8 +1,8 @@
 {
   "$schema": "https://app.workmux.com/schemas/workmux-plugin.v1.json",
   "version": 1,
-  "pluginVersion": "1.2.1",
-  "changelog": "Fixes of the FilmCraft window. A file dialog stays above the application, a click beside it no longer hides it and it cannot be minimized. The Cloud version says that it is connected only with the first picture and sends no mouse, keys or clipboard before it; several people at the window no longer resize it in turns or break each other's connection, and failed connections are not repeated for ever. When a person opens another project in the window, the agent is told the name and path of the project before and of the new one.",
+  "pluginVersion": "1.2.2",
+  "changelog": "Fix: when a file dialog opens in the Cloud version at the very moment the agent makes a call, the agent is told about the dialog instead of a window that does not answer. The rest is preparation of the shared window code for other plugins.",
   "slug": "filmcraft",
   "name": "FilmCraft",
   "description": "Headless video editor (FilmCraft from ArtCraft, open source, written in Rust). Imports MP4, MOV, WebM and MKV video, WAV/MP3 audio and still images, builds sequences on a multi-track timeline, cuts, trims and places clips, adds titles and shapes, transitions, effects, color grading (Lumetri), audio mixing and captions, runs any of its 700+ editor commands, renders PNG frames and exports H.264 MP4, ProRes/DNxHR MOV, GIF, WAV and MP3.",
