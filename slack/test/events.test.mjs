@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 
 import * as jq from "jq-wasm";
 
-const { events } = JSON.parse(readFileSync(new URL("../workmux-plugin.json", import.meta.url), "utf8"));
+const { access, events } = JSON.parse(readFileSync(new URL("../workmux-plugin.json", import.meta.url), "utf8"));
 // What WorkMux keeps from the events_subscribe result and puts into the payload as .workmux.state.
 const STATE = { user_id: "U0ANNA", bot_user_id: "U0BOT", bot_dm: "D0APP" };
 const TS = "1700000001.000100";
@@ -30,6 +30,12 @@ async function line(p) {
 }
 
 const dedupKey = (p) => jq.first(p, events.dedupKey);
+
+test("the signing secret of the events is a secret field only WorkMux uses", () => {
+  const field = access.fields.find((f) => f.name === events.verify.secretEnv);
+  assert.equal(field.use, "workmux");
+  assert.notEqual(field.secret, false);
+});
 
 describe("slack event filter", () => {
   test("a DM to the person wakes the bot as user_dm", async () => {

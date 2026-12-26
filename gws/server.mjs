@@ -101,10 +101,10 @@ const SOURCE_TEXT = {
 
 const NO_AUTH_TEXT = [
   "No Google credentials are configured for this plugin, so gws cannot call Google APIs.",
-  "Ask the project owner to set one of these in WorkMux (Project settings → Plugins → Google Workspace):",
-  `- an OAuth connection whose access token WorkMux passes in the ${TOKEN_HEADER} header (preferred; acts as the connected Google user),`,
-  "- the env/secret GOOGLE_WORKSPACE_CLI_TOKEN with an OAuth2 access token (expires after about an hour),",
-  "- the secret GOOGLE_SERVICE_ACCOUNT_JSON with a service account key JSON (acts as the service account itself: it sees only files and calendars shared with its e-mail; it cannot read anyone's Gmail).",
+  "Ask the project owner to set up the Google Workspace access in WorkMux (Project settings → Plugins → Google Workspace), one of:",
+  "- connect a Google account (preferred; the plugin acts as the connected Google user),",
+  "- under Advanced, the access token GOOGLE_WORKSPACE_CLI_TOKEN, an OAuth2 access token (expires after about an hour),",
+  "- under Advanced, the service account key GOOGLE_SERVICE_ACCOUNT_JSON, the whole key JSON (acts as the service account itself: it sees only files and calendars shared with its e-mail; it cannot read anyone's Gmail).",
   "Without credentials you can still use help, schema and run with --dry-run.",
 ].join("\n");
 
@@ -172,7 +172,7 @@ function checkArgs(input) {
             export: "it prints decrypted credentials.",
             logout: "there are no stored credentials to clear.",
           }[sub] +
-          " Credentials come from WorkMux instead (an OAuth connection, GOOGLE_WORKSPACE_CLI_TOKEN or a service account key); call auth_status to see which one is active.",
+          " Credentials come from WorkMux instead (the plugin's Google Workspace access: a connected Google account, an access token or a service account key); call auth_status to see which one is active.",
       );
     }
   }
@@ -394,7 +394,7 @@ const TOOLS = [
   {
     name: "auth_status",
     title: "Which Google credentials are used",
-    description: "Which credentials the next call would use (WorkMux OAuth token, access token, service account key or none) and, for a service account, its e-mail to share files with. Never returns the secret.",
+    description: "Which credentials the next call would use (connected Google account, access token, service account key or none) and, for a service account, its e-mail to share files with. Never returns the secret.",
     inputSchema: { type: "object", additionalProperties: false, properties: {} },
     annotations: { readOnlyHint: true, openWorldHint: false },
   },

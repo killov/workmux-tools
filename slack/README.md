@@ -11,12 +11,12 @@ hand-made monitor. Bots see the tools as `slack__<tool>`.
 `send_message`, `add_reaction`, `read_channel`, `read_thread` and `list_channels` take `as`:
 
 - `"user"` — the connected person (user token `xoxp-…`): messages and reactions go out under their name, and the
-  tools see every channel, DM and group DM they are in, without inviting the app. The default when a user token is
+  tools see every channel, DM and group DM they are in, without inviting the app. The default when a person is
   connected.
 - `"app"` — the app's bot (bot token `xoxb-…`): it sees only the channels it was invited to. The default without a
-  user token.
+  connected person.
 
-`as: "user"` without a user token fails with the scopes to connect; `list_users` takes the bot token and falls back
+`as: "user"` without a connected person fails with the scopes to allow; `list_users` takes the bot token and falls back
 to the user token; `search` always takes the user token.
 
 ## Why a server of its own
@@ -44,7 +44,50 @@ methods a bot needs, plus the `events_subscribe` / `events_unsubscribe` tools Wo
 Messages come back trimmed to `ts`, `thread_ts`, `user`, `bot_id`, `subtype`, `text`, `reply_count`, `reactions`
 and file names; lists page with `cursor` → `next_cursor`. The plugin works with no files.
 
-## Set up the Slack app
+## Connect it to WorkMux
+
+Add the plugin (Project settings → Plugins → Add from repository, subdirectory `slack`) and set up its one **Slack**
+access: one form, one consent for both the app and the person.
+
+- **Shared WorkMux app** — connect Slack with one consent; there is no app to create and no key to enter. Channels and
+  threads are read slowly, see [Limits of a shared app](#limits-of-a-shared-app).
+- **Your own Slack app** — [create it](#your-own-slack-app), enter its OAuth client (Client ID and Client Secret, Basic
+  Information → App Credentials) and the Signing Secret into the access, then connect it with one consent. An internal
+  app of your workspace does not have the limits of a shared one.
+
+`auth_status` then returns both the app and the person. With every call WorkMux sends their tokens in the headers
+`x-workmux-oauth-token` (the app) and `x-workmux-slack-user-token` (the person). With the person connected the tools
+act as them by default, `search` works, and their DMs and mentions wake the bot (`user_dm`, `user_mention`).
+`auth_status` lists the scopes the person's token is missing; connect Slack again to grant them.
+
+All fields of the access are optional:
+
+| Field | Secret | Advanced | What |
+| --- | --- | --- | --- |
+| `SLACK_SIGNING_SECRET` | yes | no | Signing Secret of your own app (Basic Information → App Credentials). Only WorkMux uses it, the plugin's container never gets it: WorkMux checks the `slack-v0` signature of every incoming event and answers Slack's `url_verification` with it. Without it an own app only sends and reads; WorkMux refuses its events (fail closed) |
+| `SLACK_BOT_TOKEN` | yes | yes | Bot User OAuth Token (`xoxb-…`, OAuth & Permissions) instead of connecting the app |
+| `SLACK_USER_TOKEN` | yes | yes | User OAuth Token (`xoxp-…`) with the user scopes below instead of connecting the person |
+| `SLACK_APP_CONFIG_TOKEN` | yes | yes | App configuration token (api.slack.com/apps → **Your App Configuration Tokens** → Generate Token): with the App ID the plugin registers the event subscription in your app itself. It can edit every app its creator manages in the workspace and **expires after 12 hours**, so it is meant for setting things up, not for keeping. Without it `events_subscribe` returns the steps for a person |
+| `SLACK_APP_ID` | no | yes | App ID (`A…`, Basic Information), used with `SLACK_APP_CONFIG_TOKEN` |
+
+The headers win over `SLACK_BOT_TOKEN` and `SLACK_USER_TOKEN`. Tokens are never logged or returned; outputs are scrubbed
+of anything that looks like a Slack token (`xox…`, `xapp-…`).
+
+Version 1.2.0 replaced the separate secrets and the two OAuth connections (`slack`, `slack-user`) with this access; the
+names of the environment variables and headers stayed the same.
+
+### Limits of a shared app
+
+Slack lets an app that is distributed outside the Slack Marketplace call `conversations.history` (`read_channel`) and
+`conversations.replies` (`read_thread`) only
+[once a minute, with at most 15 messages per call](https://docs.slack.dev/changelog/2025/05/29/rate-limit-changes-for-non-marketplace-apps).
+The shared WorkMux app is such an app; internal apps you create for your own workspace are exempt.
+
+When Slack answers HTTP 429, the plugin waits and tries once more if `Retry-After` is at most 20 s. Otherwise the tool
+fails with the number of seconds and the time (UTC) of the next attempt, and for these two methods with the option to
+connect your own app.
+
+## Your own Slack app
 
 1. [api.slack.com/apps](https://api.slack.com/apps) → **Create New App** → **From a manifest** → pick the
    workspace → paste:
@@ -58,7 +101,7 @@ and file names; lists page with `cursor` → `next_cursor`. The plugin works wit
        always_online: true
    oauth_config:
      redirect_urls:
-       - https://app.workmux.com/api/bot-connections/oauth/callback   # your WorkMux address; only for the OAuth connection
+       - https://app.workmux.com/api/bot-connections/oauth/callback   # your WorkMux address; not needed with direct tokens
      scopes:
        bot:
          - chat:write
@@ -95,32 +138,10 @@ and file names; lists page with `cursor` → `next_cursor`. The plugin works wit
 
    Event Subscriptions are not in it on purpose: Slack checks the Request URL as soon as it is saved, and the URL
    exists only after the plugin is attached to a bot. `events_subscribe` adds them (see below).
-2. **Install to Workspace**.
+2. Enter the app into the Slack access in WorkMux (see [Connect it to WorkMux](#connect-it-to-workmux)) and connect it;
+   the consent installs the app. With direct tokens click **Install to Workspace** instead and copy the tokens.
 3. Invite the app to the channels where it should act as the app and hear `@WorkMux`: `/invite @WorkMux`. Acting as the
    person needs no invitation.
-
-## Connect it to WorkMux
-
-Add the plugin (Project settings → Plugins → Add from repository, subdirectory `slack`), then:
-
-- **Bot token** — either the Slack OAuth connection (provider `slack`, WorkMux sends the token in the
-  `x-workmux-oauth-token` header of every call) or the secret `SLACK_BOT_TOKEN` with the **Bot User OAuth Token**
-  (`xoxb-…`, OAuth & Permissions). The header wins when both are set.
-- **Signing Secret** — the secret `SLACK_SIGNING_SECRET` (Basic Information → App Credentials → Signing Secret).
-  WorkMux checks the `slack-v0` signature of every incoming event and answers Slack's `url_verification` with it; the
-  plugin never reads it. It is optional, so the tools work without it (for sending and reading only); until it is
-  set WorkMux shows the events as waiting for a secret and refuses incoming events (fail closed).
-- **The person (optional)** — the Slack (user token) connection (provider `slack-user`, header
-  `x-workmux-slack-user-token`) or the secret `SLACK_USER_TOKEN` (`xoxp-…`) with the user scopes above. With it
-  the tools act as that person by default, `search` works, and their DMs and mentions wake the bot (`user_dm`,
-  `user_mention`). `auth_status` lists the scopes the token is missing; reconnect to grant them.
-- **Automatic event registration (optional)** — the secrets `SLACK_APP_CONFIG_TOKEN` and `SLACK_APP_ID`. The
-  token is an *app configuration token* (api.slack.com/apps → **Your App Configuration Tokens** → Generate Token): it
-  can edit every app its creator manages in the workspace and **expires after 12 hours**, so it is meant for setting
-  things up, not for keeping. Without it `events_subscribe` returns the steps for a person instead.
-
-Tokens are never logged or returned; outputs are scrubbed of anything that looks like a Slack token
-(`xox…`, `xapp-…`).
 
 ## Events
 
@@ -137,9 +158,9 @@ person who authorized the app is in, with no invitation of the app. When the plu
 creates a webhook URL for it and calls `events_subscribe {url, kinds}`. The plugin first finds the ids the filter needs
 — `auth.test` with the user token (the person), `auth.test` with the bot token (the bot) and `conversations.open` of
 their DM (bot scope `im:write`) — and returns them as `state: {user_id, bot_user_id, bot_dm}` in every answer. User
-events are registered only when the person's id is known; without a user token, or with missing scopes, `note` and
-`steps` say "Connect Slack (user token) in WorkMux with the scopes …", which WorkMux shows in the bot's plugin
-settings. Then:
+events are registered only when the person's id is known; without a connected person, or with missing scopes, `note` and
+`steps` say to connect Slack in WorkMux and which scopes to allow, which WorkMux shows in the bot's plugin
+settings. The steps at api.slack.com are for your own Slack app; the shared WorkMux app cannot be changed. Then:
 
 - **With `SLACK_APP_CONFIG_TOKEN` + `SLACK_APP_ID`:** `apps.manifest.export` → sets
   `settings.event_subscriptions.request_url` to `url`, adds the bot events and the bot scopes they need, the user events
@@ -195,5 +216,6 @@ SLACK_API_BASE=http://127.0.0.1:8090/api/ SLACK_BOT_TOKEN=xoxb-test-dummy node s
 ```
 
 The mock takes any `xoxb-…` token as the bot `U0BOT`, `xoxp-…` as the person `U0ANNA` (`xoxp-noscope-…` with
-`search:read` only) and `xoxe…` as a config token (app `A123`). `C123` has the app and the person, `C789` and the DM
+`search:read` only) and `xoxe…` as a config token (app `A123`). `xoxb-ratelimited-…` and
+`xoxp-ratelimited-…` get HTTP 429 when reading channels and threads. `C123` has the app and the person, `C789` and the DM
 `D0BOB` only the person; `GET /_state` shows its messages and app manifest. The tests are not part of the image.

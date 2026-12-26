@@ -6,11 +6,14 @@
 // Tokens are not checked beyond their prefix: xoxb-… is the app's bot (U0BOT), xoxp-… the person Anna (U0ANNA)
 // with every user scope, xoxp-noscope-… Anna with search:read only, xoxe… an app configuration token; any other
 // or no token answers invalid_auth / not_authed. Each identity sees only the conversations it is a member of.
+// xoxb-ratelimited-… and xoxp-ratelimited-… get HTTP 429 with Retry-After: 60 from RATE_LIMITED methods,
+// xoxb-ratelimited-noheader-… the 429 without Retry-After.
 
 import { createServer } from "node:http";
 import { pathToFileURL } from "node:url";
 
 const APP_ID = "A123";
+const RATE_LIMITED = new Set(["conversations.history", "conversations.replies", "users.list"]);
 
 function freshState() {
   return {
@@ -167,8 +170,8 @@ export function startMock(port = 0, host = "0.0.0.0") {
   const calls = [];
   const server = createServer(async (req, res) => {
     const url = new URL(req.url || "/", "http://localhost");
-    const send = (obj) => {
-      res.writeHead(200, { "content-type": "application/json" });
+    const send = (obj, status = 200) => {
+      res.writeHead(status, { "content-type": "application/json" });
       res.end(JSON.stringify(obj));
     };
     if (url.pathname === "/_state") return send({ messages: state.messages, manifest: state.manifest, calls });
@@ -182,6 +185,10 @@ export function startMock(port = 0, host = "0.0.0.0") {
     const scopes = scopesOf(token);
     calls.push({ method, contentType: req.headers["content-type"], kind: kindOf(token) });
     if (scopes) res.setHeader("x-oauth-scopes", scopes.join(","));
+    if (/^xox[bp]-ratelimited-/.test(token) && RATE_LIMITED.has(method)) {
+      if (!token.includes("-noheader-")) res.setHeader("retry-after", "60");
+      return send({ ok: false, error: "ratelimited" }, 429);
+    }
     send(handle(state, method, params, kindOf(token), scopes));
   });
   return new Promise((resolve) => server.listen(port, host, () => resolve({ server, state, calls, port: server.address().port })));

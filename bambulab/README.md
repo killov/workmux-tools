@@ -21,7 +21,7 @@ Bots see the tools as `bambulab__<tool>`.
   `<name>.gcode.3mf` next to it; previews are `<name>.plate_<n>.png`.
 - `printer_model`: X1C (X1 Carbon), X1, X1E, P1S, P1P, P2S, A1, A1 mini (A1M), A2L, H2D, H2D Pro (H2DP), H2S, H2C,
   X2D — whatever the pinned OrcaSlicer has profiles for; an unknown model lists them. Default: the
-  `BAMBU_PRINTER_MODEL` secret, else X1C.
+  `BAMBU_PRINTER_MODEL` of the plugin's access, else X1C.
 - `nozzle`: 0.2, 0.4 (default), 0.6, 0.8.
 - `filament`: system filament profile without the printer suffix, e.g. `Bambu PLA Basic` (default), `Bambu PETG HF`,
   `Generic PLA`; an unknown name lists those available for the printer and nozzle.
@@ -42,17 +42,17 @@ Status reports may still arrive without Developer Mode, but `print` and `print_c
    Settings → LAN Only), turn on **LAN Only mode** and then **Developer Mode**.
 2. Note the **IP address** (network settings), the **serial number** (Settings → Device) and the **access code**
    (shown next to LAN Only mode; it changes whenever LAN Only is switched off and on).
-3. In WorkMux set the secrets of the plugin (Project settings → Plugins → Bambu Lab):
+3. In WorkMux fill in the plugin's one **Bambu Lab** access (Project settings → Plugins → Bambu Lab):
 
-| Secret | Required | What |
-| --- | --- | --- |
-| `BAMBU_PRINTER_IP` | no | IP address of the printer in the local network |
-| `BAMBU_SERIAL` | no | Serial number of the printer |
-| `BAMBU_ACCESS_CODE` | no | LAN access code |
-| `BAMBU_PRINTER_MODEL` | no | Default model for `slice`, e.g. `P1S`, `A1 mini` |
+| Field | Secret | Required | What |
+| --- | --- | --- | --- |
+| `BAMBU_PRINTER_IP` | no | no | IP address of the printer in the local network |
+| `BAMBU_SERIAL` | no | no | Serial number of the printer |
+| `BAMBU_ACCESS_CODE` | yes | no | LAN access code |
+| `BAMBU_PRINTER_MODEL` | no | no | Default model for `slice`, e.g. `P1S`, `A1 mini` |
 
 All are optional so the plugin starts and `slice` works without a printer; the printer tools then return which
-secret is missing and these steps. The access code is never logged or returned.
+field is missing and these steps. The access code is never logged or returned.
 
 ### Network
 

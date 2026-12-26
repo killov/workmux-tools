@@ -44,13 +44,21 @@ rename it, so an uploaded file cannot reconfigure the CLI.
 
 ## Credentials
 
-Decided for every call, first match wins:
+The plugin has one **Google Workspace** access (Project settings → Plugins → Google Workspace). Connect a Google
+account there; that is all most projects need. Without a Google account use one of the fields under Advanced:
 
-1. **`x-workmux-oauth-token` HTTP header** on the MCP request — an OAuth access token WorkMux sends from the
-   project's OAuth connection. Passed to `gws` as `GOOGLE_WORKSPACE_CLI_TOKEN` for that call only. The plugin acts as
+| Field | Secret | Required | What |
+| --- | --- | --- | --- |
+| `GOOGLE_SERVICE_ACCOUNT_JSON` | yes | no | Service account key, the whole JSON (Google Cloud console → IAM & Admin → Service Accounts → Keys) |
+| `GOOGLE_WORKSPACE_CLI_TOKEN` | yes | no | OAuth2 access token, e.g. from `gcloud auth print-access-token`; expires after about an hour |
+
+Which credentials a call uses is decided every time, first match wins:
+
+1. **`x-workmux-oauth-token` HTTP header** on the MCP request — an access token of the connected Google account, sent by
+   WorkMux. Passed to `gws` as `GOOGLE_WORKSPACE_CLI_TOKEN` for that call only. The plugin acts as
    the connected Google user (Gmail, their Drive and Calendar).
-2. **`GOOGLE_WORKSPACE_CLI_TOKEN`** env/secret — an OAuth2 access token (expires after about an hour).
-3. **`GOOGLE_SERVICE_ACCOUNT_JSON`** secret — the service account key JSON. At start it is written to
+2. **`GOOGLE_WORKSPACE_CLI_TOKEN`** — the access token from the access.
+3. **`GOOGLE_SERVICE_ACCOUNT_JSON`** — the service account key from the access. At start it is written to
    `~/.workmux-gws/service-account.json` (mode 600, outside `/work`) and passed as
    `GOOGLE_WORKSPACE_CLI_CREDENTIALS_FILE`. The plugin acts as the service account itself: it sees only what is shared
    with its e-mail and has no Gmail mailbox (gws 0.7.0 removed domain-wide delegation / impersonation).
@@ -60,8 +68,7 @@ Without any of them `run` answers with an explanation of what to set; `help`, `s
 still work. Tokens and keys are never logged or returned: `gws` gets a minimal environment, and output is scrubbed
 of the token in use, of anything that looks like a Google access token (`ya29.…`) and of PEM private keys.
 
-Both secrets are declared in `workmux-plugin.json` with `"required": false`, so the plugin builds and starts without
-them.
+The Google account and both fields are optional in `workmux-plugin.json`, so the plugin builds and starts without them.
 
 ## Disabled commands
 

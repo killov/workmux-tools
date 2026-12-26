@@ -9,7 +9,7 @@ packet is sent by Home Assistant, not by the plugin's container. Bots see the to
 | Tool | What it does |
 | --- | --- |
 | `ha_status` | Checks the connection and the token: `{connected, version, wake_on_lan_service}`, plus `next_step` when the Wake on LAN integration is not loaded. |
-| `wol_targets` | The `button.*` / `switch.*` entities of the Wake on LAN integration (`entity_id`, `name`, `state`, `assumed_state`), `default_entity` and `default_mac` from the secrets, `wake_on_lan_service`, `warnings`. |
+| `wol_targets` | The `button.*` / `switch.*` entities of the Wake on LAN integration (`entity_id`, `name`, `state`, `assumed_state`), `default_entity` and `default_mac` from the plugin's access, `wake_on_lan_service`, `warnings`. |
 | `wake_machine` | `{entity?, mac?, broadcast_address?}`: presses the button, turns on the switch, or calls `wake_on_lan.send_magic_packet` with the MAC address. Returns `{sent, called: {method, path, data}, source, note}`. |
 | `ha_entity_state` | `{entity_id}` → `state`, `last_changed`, `last_updated` and the attributes `friendly_name`, `device_class`, `assumed_state`. Other attributes are left out: they can hold camera tokens or a person's position. |
 
@@ -50,16 +50,16 @@ packet is sent by Home Assistant, not by the plugin's container. Bots see the to
    - With the token of a **plain user** Home Assistant refuses to tell which entities belong to Wake on LAN:
      `wol_targets` lists only the defaults and `wake_machine` takes only a MAC address or `HA_WOL_ENTITY`. Home
      Assistant counts each such refusal as a failed login, which matters when `ip_ban_enabled` is on.
-4. In WorkMux set the secrets of the plugin (Project settings → Plugins → Home Assistant):
+4. In WorkMux fill in the plugin's one **Home Assistant** access (Project settings → Plugins → Home Assistant):
 
-| Secret | Required | What |
-| --- | --- | --- |
-| `HA_URL` | yes | Address of Home Assistant, e.g. `http://192.168.1.10:8123` or `https://xxx.ui.nabu.casa` |
-| `HA_TOKEN` | yes | Long-lived access token |
-| `HA_WOL_MAC` | no | MAC address of the computer to wake by default |
-| `HA_WOL_ENTITY` | no | `button.*` or `switch.*` to use by default, preferred over `HA_WOL_MAC`. It may come from another integration, e.g. a template switch |
+| Field | Secret | Required | What |
+| --- | --- | --- | --- |
+| `HA_URL` | no | yes | Address of Home Assistant, e.g. `http://192.168.1.10:8123` or `https://xxx.ui.nabu.casa` |
+| `HA_TOKEN` | yes | yes | Long-lived access token |
+| `HA_WOL_ENTITY` | no | no | `button.*` or `switch.*` to use by default, preferred over `HA_WOL_MAC`. It may come from another integration, e.g. a template switch |
+| `HA_WOL_MAC` | no | no | MAC address of the computer to wake by default |
 
-WorkMux builds the plugin only after the required secrets are set. The token is never logged or returned.
+WorkMux builds the plugin only after the required fields are set. The token is never logged or returned.
 
 ### Network
 

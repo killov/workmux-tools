@@ -3,7 +3,7 @@
 //
 // Tools:
 //   ha_status        connection and token check, Home Assistant version, is wake_on_lan available
-//   wol_targets      Wake on LAN buttons and switches in Home Assistant and the defaults from the secrets
+//   wol_targets      Wake on LAN buttons and switches in Home Assistant and the defaults from the access
 //   wake_machine     send the magic packet through an entity or wake_on_lan.send_magic_packet
 //   ha_entity_state  state of one entity, to check that the computer came up
 //
@@ -50,7 +50,7 @@ const TOKEN_STEPS = "in Home Assistant open your profile (bottom left) → Secur
 const SETUP_TEXT = [
   "Set it up once:",
   `1. Create a token: ${TOKEN_STEPS}. Use an administrator account, so wol_targets can list the Wake on LAN entities.`,
-  "2. In WorkMux set the secrets HA_URL (e.g. http://192.168.1.10:8123 or https://xxx.ui.nabu.casa) and HA_TOKEN (Project settings → Plugins → Home Assistant) and, optionally, HA_WOL_ENTITY or HA_WOL_MAC of the computer to wake by default.",
+  "2. In WorkMux fill in the Home Assistant access (Project settings → Plugins → Home Assistant): the address HA_URL (e.g. http://192.168.1.10:8123 or https://xxx.ui.nabu.casa), the token HA_TOKEN and, optionally, HA_WOL_ENTITY or HA_WOL_MAC of the computer to wake by default.",
   "3. The plugin's Docker host must reach that address: pin the plugin to a Docker host in the same network as Home Assistant, or use a public HTTPS URL.",
 ].join("\n");
 
@@ -73,11 +73,11 @@ class PermissionError extends HaError {}
 function haConfig() {
   const missing = ["HA_URL", "HA_TOKEN"].filter((k) => !env[k]?.trim());
   if (missing.length) throw new ToolError(`Home Assistant is not configured: ${missing.join(", ")} ${missing.length > 1 ? "are" : "is"} not set.\n${SETUP_TEXT}`);
-  // The value is not repeated: it may hold a password or a token pasted into the wrong secret.
+  // The value is not repeated: it may hold a password or a token pasted into the wrong field.
   const url = normalizeBaseUrl(env.HA_URL.trim());
-  if (!url) throw new ToolError("The secret HA_URL is not a valid address. Use http:// or https:// with the host and port and no user name or password, e.g. http://192.168.1.10:8123.");
+  if (!url) throw new ToolError("HA_URL is not a valid address. Use http:// or https:// with the host and port and no user name or password, e.g. http://192.168.1.10:8123.");
   const token = env.HA_TOKEN.trim();
-  if (!/^[\x21-\x7e]+$/.test(token)) throw new ToolError(`The secret HA_TOKEN contains characters a token cannot have. Copy the token again, or create a new one: ${TOKEN_STEPS}.`);
+  if (!/^[\x21-\x7e]+$/.test(token)) throw new ToolError(`HA_TOKEN contains characters a token cannot have. Copy the token again, or create a new one: ${TOKEN_STEPS}.`);
   return { url, token };
 }
 
@@ -126,7 +126,7 @@ async function statusError(cfg, res, method, path, text, signal) {
     return new HaError(`${cfg.url} redirects${target ? ` to ${target}` : ""} (HTTP ${status}). Set HA_URL to the final address of Home Assistant; the plugin does not follow redirects with the token.`, { status });
   }
   if (status === 401) {
-    if (TOKEN_ONLY_PATHS.has(path)) return new HaError(`Home Assistant refused the token (HTTP 401): HA_TOKEN is not valid. Create a new one (${TOKEN_STEPS}) and update the secret HA_TOKEN in WorkMux.`, { status: 401 });
+    if (TOKEN_ONLY_PATHS.has(path)) return new HaError(`Home Assistant refused the token (HTTP 401): HA_TOKEN is not valid. Create a new one (${TOKEN_STEPS}) and update HA_TOKEN in the plugin's Home Assistant access in WorkMux.`, { status: 401 });
     // Home Assistant answers 401 also to a valid token without the permission.
     await haRequest(cfg, "GET", "/api/", { signal });
     return new PermissionError(`The token is valid, but its user may not call ${what} (HTTP 401). Use a token of a Home Assistant administrator.`, { status });
@@ -204,7 +204,7 @@ function optionalString(args, key) {
 function defaultEntity() {
   const entity = env.HA_WOL_ENTITY?.trim().toLowerCase();
   if (!entity) return null;
-  if (!isWakeEntityId(entity)) throw new ToolError("The secret HA_WOL_ENTITY is not a button.* or switch.* entity id, e.g. button.my_pc.");
+  if (!isWakeEntityId(entity)) throw new ToolError("HA_WOL_ENTITY is not a button.* or switch.* entity id, e.g. button.my_pc.");
   return entity;
 }
 
@@ -212,7 +212,7 @@ function defaultMac() {
   const value = env.HA_WOL_MAC?.trim();
   if (!value) return null;
   const mac = normalizeMac(value);
-  if (!mac) throw new ToolError("The secret HA_WOL_MAC is not a MAC address, e.g. 00:11:22:33:44:55.");
+  if (!mac) throw new ToolError("HA_WOL_MAC is not a MAC address, e.g. 00:11:22:33:44:55.");
   return mac;
 }
 
@@ -259,9 +259,9 @@ async function assertWakeEntity(cfg, entity, signal) {
     ids = await wolEntityIds(cfg, signal);
   } catch (err) {
     if (!(err instanceof PermissionError)) throw err;
-    throw new ToolError(`Not sent: cannot verify that ${entity} belongs to the Wake on LAN integration. ${err.message} Or set the secret HA_WOL_ENTITY to this entity.`);
+    throw new ToolError(`Not sent: cannot verify that ${entity} belongs to the Wake on LAN integration. ${err.message} Or set HA_WOL_ENTITY in the plugin's Home Assistant access to this entity.`);
   }
-  if (!ids.includes(entity)) throw new ToolError(`Not sent: ${entity} does not belong to the Wake on LAN integration. Only its buttons and switches (see wol_targets) and the entity in the secret HA_WOL_ENTITY can be used.`);
+  if (!ids.includes(entity)) throw new ToolError(`Not sent: ${entity} does not belong to the Wake on LAN integration. Only its buttons and switches (see wol_targets) and the entity in HA_WOL_ENTITY can be used.`);
 }
 
 async function wakeByEntity(cfg, entity, signal) {
@@ -296,8 +296,8 @@ async function wakeMachine(a, signal) {
   if (!entity && !mac) {
     throw new ToolError(
       broadcastAddress
-        ? "broadcast_address needs a MAC address: pass mac, or set the secret HA_WOL_MAC."
-        : "No computer to wake: pass entity (see wol_targets) or mac, or set the secret HA_WOL_ENTITY or HA_WOL_MAC in WorkMux (Project settings → Plugins → Home Assistant).",
+        ? "broadcast_address needs a MAC address: pass mac, or set HA_WOL_MAC in the plugin's Home Assistant access."
+        : "No computer to wake: pass entity (see wol_targets) or mac, or set HA_WOL_ENTITY or HA_WOL_MAC in the plugin's Home Assistant access in WorkMux (Project settings → Plugins → Home Assistant).",
     );
   }
   const called = entity ? await wakeByEntity(cfg, entity, signal) : await wakeByMac(cfg, mac, broadcastAddress, signal);
@@ -347,7 +347,7 @@ const TOOLS = [
     name: "wake_machine",
     title: "Wake a computer",
     description:
-      "Send a Wake on LAN magic packet through Home Assistant: by an entity of the Wake on LAN integration, or by a MAC address. Without entity and mac it uses the HA_WOL_ENTITY secret, else HA_WOL_MAC. " +
+      "Send a Wake on LAN magic packet through Home Assistant: by an entity of the Wake on LAN integration, or by a MAC address. Without entity and mac it uses HA_WOL_ENTITY of the plugin's access, else HA_WOL_MAC. " +
       "Returns {sent, called: {method, path, data}, source, note}; the packet has no answer, so check afterwards that the computer came up. Only when the user asks.",
     inputSchema: {
       type: "object",

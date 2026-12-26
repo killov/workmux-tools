@@ -5,8 +5,8 @@
 // Subscriptions (see README.md).
 //
 // Tokens, first match wins, decided per call:
-//   bot:    HTTP header x-workmux-oauth-token (WorkMux OAuth connection "slack") -> env SLACK_BOT_TOKEN
-//   user:   HTTP header x-workmux-slack-user-token ("slack-user") -> env SLACK_USER_TOKEN (the connected person)
+//   bot:    HTTP header x-workmux-oauth-token (identity "app" of the Slack access) -> env SLACK_BOT_TOKEN
+//   user:   HTTP header x-workmux-slack-user-token (identity "user", the connected person) -> env SLACK_USER_TOKEN
 //   config: env SLACK_APP_CONFIG_TOKEN + SLACK_APP_ID (events_subscribe / events_unsubscribe only)
 // Tools that take "as" act as the person (user token) by default when one is connected, else as the app (bot token).
 // Tokens are never logged or returned; outputs are scrubbed of them.
@@ -29,6 +29,7 @@ const MCP_PATH = env.MCP_PATH || "/mcp";
 const VERSION = "0.1.0";
 const API_TIMEOUT_MS = 30_000;
 const MAX_RETRY_AFTER_S = 20;
+const DEFAULT_RETRY_AFTER_S = 60; // a 429 without a usable Retry-After; Slack counts its limits per minute
 const SESSION_IDLE_MS = Number(env.SESSION_IDLE_MINUTES || 60) * 60_000;
 const MAX_SESSIONS = Number(env.MAX_SESSIONS || 16);
 const MAX_BODY_BYTES = 4 * 1024 * 1024;
@@ -86,23 +87,23 @@ const USER_SCOPES = [
   "search:read",
 ];
 
+const SETTINGS = "Project settings → Plugins → Slack";
+
 const SOURCE_TEXT = {
-  header: `the token of the Slack OAuth connection WorkMux sent with this request (${BOT_HEADER} header)`,
+  header: `the app's token from the Slack access WorkMux sent with this request (${BOT_HEADER} header)`,
   env: "the bot token in SLACK_BOT_TOKEN",
 };
 
 const NO_AUTH_TEXT = [
-  "No Slack token is configured for this plugin, so it cannot call Slack.",
-  "Ask the project owner to set one of these in WorkMux (Project settings → Plugins → Slack):",
-  "- the Slack OAuth connection shared with the bot (preferred; WorkMux passes the app's bot token with every call),",
-  "- the secret SLACK_BOT_TOKEN with the app's Bot User OAuth Token (xoxb-…, Slack app → OAuth & Permissions).",
-  "Acting as a person and search need a user token: the Slack (user token) connection or the secret SLACK_USER_TOKEN.",
+  "Slack is not connected to this plugin, so it cannot call Slack.",
+  `Ask the project owner to set up the Slack access in WorkMux (${SETTINGS}):`,
+  "- connect Slack (preferred): one consent connects both the app and the person,",
+  "- or, under Advanced, enter tokens of an own Slack app (Slack app → OAuth & Permissions): the bot token SLACK_BOT_TOKEN (xoxb-…) and, for acting as a person and search, the user token SLACK_USER_TOKEN (xoxp-…).",
 ].join("\n");
 
-const NO_USER_TEXT = `Acting as the person (as: "user") needs a Slack user token: connect Slack (user token) in WorkMux or set the secret SLACK_USER_TOKEN (xoxp-…), with the scopes ${USER_SCOPES.join(", ")}. Use as: "app" to act as the app's bot.`;
+const NO_USER_TEXT = `Acting as the person (as: "user") needs a connected person: connect Slack in WorkMux (${SETTINGS}) and allow the person's scopes ${USER_SCOPES.join(", ")}, or enter their user token SLACK_USER_TOKEN (xoxp-…) under Advanced there. Use as: "app" to act as the app's bot.`;
 
-const NO_SEARCH_TEXT =
-  "search needs a Slack user token with the search:read scope (Slack does not let bot tokens search). Connect Slack (user token) in WorkMux or set the secret SLACK_USER_TOKEN (xoxp-…).";
+const NO_SEARCH_TEXT = `search needs a connected person with the search:read scope (Slack does not let bot tokens search). Connect Slack in WorkMux (${SETTINGS}) or enter the user token SLACK_USER_TOKEN (xoxp-…) under Advanced there.`;
 
 // Slack tokens: xoxb/xoxp/xoxa/xoxe…, refresh tokens xoxe-…, config tokens xoxe.xoxp-…, app tokens xapp-….
 const SECRET_RE = /\b(?:xox[a-z]?|xapp)[.-][A-Za-z0-9.-]{6,}/g;
@@ -113,10 +114,10 @@ const ERROR_HINTS = {
   channel_not_found: "Unknown channel id, or a private channel the app is not in; list_channels shows the ids it can see.",
   thread_not_found: "No thread with this thread_ts in the channel; use the ts of the thread's first message.",
   message_not_found: "No message with this timestamp in the channel.",
-  missing_scope: "Add the scope to the Slack app (OAuth & Permissions) and reinstall it, then reconnect Slack in WorkMux.",
-  invalid_auth: "The token is not valid; reconnect Slack in WorkMux or replace the secret.",
+  missing_scope: `Connect Slack again in WorkMux (${SETTINGS}) and allow the scope; with an own Slack app add it to the app first (OAuth & Permissions) and reinstall it.`,
+  invalid_auth: `The token is not valid; connect Slack again in WorkMux (${SETTINGS}) or replace the token there.`,
   not_authed: "No token reached Slack.",
-  token_revoked: "The token was revoked; reconnect Slack in WorkMux or replace the secret.",
+  token_revoked: `The token was revoked; connect Slack again in WorkMux (${SETTINGS}) or replace the token there.`,
   token_expired: "The token expired (app configuration tokens last 12 hours).",
   account_inactive: "The app was uninstalled or the user deactivated; reinstall the app.",
   not_allowed_token_type: "This method does not take this kind of token.",
@@ -137,6 +138,23 @@ class SlackError extends ToolError {
 // ---------------------------------------------------------------------------------------------
 // Slack Web API
 
+// Methods Slack limits for apps shared outside its Marketplace (README.md, "Limits of a shared app").
+const SHARED_APP_LIMITED = new Set(["conversations.history", "conversations.replies"]);
+
+function retryAfterSeconds(res) {
+  const value = res.headers.get("retry-after");
+  return /^\d+$/.test(value) ? Number(value) : DEFAULT_RETRY_AFTER_S;
+}
+
+// The plugin cannot tell which app a token belongs to, so the advice about an own app is conditional.
+function rateLimitError(method, waitS) {
+  const at = new Date(Date.now() + waitS * 1000).toISOString().replace(/\.\d+Z$/, "Z");
+  const advice = SHARED_APP_LIMITED.has(method)
+    ? ` Slack allows an app shared outside the Slack Marketplace, such as the shared WorkMux app, only 1 ${method} request per minute with at most 15 messages. If this plugin uses the shared app, the project owner can connect their own internal Slack app instead (${SETTINGS}), which has much higher limits.`
+    : "";
+  return new ToolError(`Slack ${method} is rate limited; try again in ${waitS} s (at ${at}), not sooner.${advice}`);
+}
+
 // Write methods take a JSON body; read methods ignore one, so they get form fields.
 async function slackCall(method, params, token, { json = false } = {}) {
   const fields = Object.fromEntries(Object.entries(params).filter(([, v]) => v !== undefined && v !== null && v !== ""));
@@ -154,11 +172,11 @@ async function slackCall(method, params, token, { json = false } = {}) {
   try {
     res = await request();
     if (res.status === 429) {
-      const wait = Number(res.headers.get("retry-after") || 1);
-      if (wait > MAX_RETRY_AFTER_S) throw new ToolError(`Slack ${method} is rate limited; try again in ${wait} s`);
+      const wait = retryAfterSeconds(res);
+      if (wait > MAX_RETRY_AFTER_S) throw rateLimitError(method, wait);
       await new Promise((r) => setTimeout(r, wait * 1000));
       res = await request();
-      if (res.status === 429) throw new ToolError(`Slack ${method} is rate limited; try again in ${res.headers.get("retry-after") || "a few"} s`);
+      if (res.status === 429) throw rateLimitError(method, retryAfterSeconds(res));
     }
   } catch (err) {
     if (err instanceof ToolError) throw err;
@@ -285,10 +303,10 @@ async function subscriptionState(extra) {
 function personStep(user) {
   if (!user?.user_id) {
     const refused = user?.error ? ` (the connected user token was refused: ${user.error})` : "";
-    return `Connect Slack (user token) in WorkMux with the scopes ${USER_SCOPES.join(", ")}${refused}, then attach the plugin to the bot again so it subscribes the user events (user_dm, user_mention).`;
+    return `Connect Slack in WorkMux (${SETTINGS}) and allow the person's scopes ${USER_SCOPES.join(", ")}${refused}, then attach the plugin to the bot again so it subscribes the user events (user_dm, user_mention).`;
   }
   const missing = missingUserScopes(user.scopes);
-  return missing?.length ? `Reconnect Slack (user token) in WorkMux and grant the missing scopes ${missing.join(", ")}; until then the person's DMs and mentions do not reach the bot.` : null;
+  return missing?.length ? `Connect Slack again in WorkMux (${SETTINGS}) and grant the person's missing scopes ${missing.join(", ")}; until then the person's DMs and mentions do not reach the bot.` : null;
 }
 
 function checkUrl(url) {
@@ -298,23 +316,23 @@ function checkUrl(url) {
 
 const subscribeSteps = (url, botEvents, userEvents) =>
   [
-    "Open https://api.slack.com/apps and pick the Slack app this plugin uses (the one whose bot token WorkMux has).",
+    "These steps are for your own Slack app (the shared WorkMux app cannot be changed): open https://api.slack.com/apps and pick the app connected in WorkMux.",
     "Event Subscriptions → turn on Enable Events.",
     `Request URL: paste ${url} — Slack checks it right away and WorkMux answers the check itself.`,
     botEvents.length && `Subscribe to bot events → add ${botEvents.join(", ")} → Save Changes.`,
     userEvents.length && `Subscribe to events on behalf of users → add ${userEvents.join(", ")} → Save Changes; OAuth & Permissions → User Token Scopes must have ${USER_SCOPES.join(", ")} and Bot Token Scopes ${BOT_DM_SCOPE}.`,
     "If Slack asks to reinstall the app (new scopes), reinstall it to the workspace.",
-    "Basic Information → App Credentials → copy the Signing Secret into WorkMux as the plugin password SLACK_SIGNING_SECRET, if it is not set yet.",
+    "Basic Information → App Credentials → copy the Signing Secret into the Signing Secret field (SLACK_SIGNING_SECRET) of the Slack access in WorkMux, if it is not set yet.",
     "Invite the app to the channels where it should hear @app mentions (/invite @app).",
   ].filter(Boolean);
 
 const unsubscribeSteps = (url) => [
-  `Open https://api.slack.com/apps → the Slack app → Event Subscriptions → turn off Enable Events${typeof url === "string" ? ` (or replace the Request URL ${url})` : ""} → Save Changes.`,
+  `With your own Slack app: open https://api.slack.com/apps → the app → Event Subscriptions → turn off Enable Events${typeof url === "string" ? ` (or replace the Request URL ${url})` : ""} → Save Changes.`,
 ];
 
 const configFailure = (err) =>
   err instanceof SlackError && ["invalid_auth", "token_expired", "not_authed", "token_revoked"].includes(err.code)
-    ? `SLACK_APP_CONFIG_TOKEN was refused (${err.code}); configuration tokens expire after 12 hours, so set a fresh one`
+    ? `SLACK_APP_CONFIG_TOKEN was refused (${err.code}); configuration tokens expire after 12 hours, so set a fresh one in the Slack access (${SETTINGS} → Advanced)`
     : `Slack refused the change (${err instanceof SlackError ? err.code : scrub(err.message)})`;
 
 async function exportManifest(config) {
@@ -336,7 +354,7 @@ async function eventsSubscribe(args, extra) {
     return {
       registered: false,
       steps: [...subscribeSteps(url, wanted.bot, userEvents), person].filter(Boolean),
-      note: `Slack has no API to turn on Event Subscriptions with a bot token. A person has to paste the URL into the Slack app once, or set SLACK_APP_CONFIG_TOKEN and SLACK_APP_ID so the plugin does it.${person ? ` ${person}` : ""}`,
+      note: `Slack has no API to turn on Event Subscriptions with a bot token. With an own Slack app a person has to paste the URL into it once, or set the app configuration token (SLACK_APP_CONFIG_TOKEN) and the App ID (SLACK_APP_ID) under Advanced of the Slack access so the plugin does it.${person ? ` ${person}` : ""}`,
       state,
     };
   }
@@ -395,9 +413,10 @@ async function eventsUnsubscribe(args) {
 // MCP tools
 
 const INSTRUCTIONS = [
-  "Slack through the Slack Web API, as the connected person (as: \"user\", the default with a user token) or as the app's bot (as: \"app\").",
+  "Slack through the Slack Web API, as the connected person (as: \"user\", the default when a person is connected) or as the app's bot (as: \"app\").",
   "auth_status shows the workspace and both identities; list_channels and list_users give the ids the other tools take.",
-  "send_message posts (thread_ts replies in a thread), read_channel and read_thread read, add_reaction reacts, search needs a user token.",
+  "send_message posts (thread_ts replies in a thread), read_channel and read_thread read, add_reaction reacts, search needs a connected person.",
+  "The shared WorkMux Slack app may read a channel or thread once a minute and gets at most 15 messages: page with cursor, and when a call is rate limited wait until the time in the error instead of retrying in a loop.",
   "As the person, write only what they asked for or what their instructions in your memory cover; before the first message as them into a conversation they did not name, ask them in WorkMux.",
   "Answer a Slack event in its thread: send_message with channel and thread_ts from the event line; never answer the bot's own or other bots' messages.",
   "user_dm and user_mention are for the person: answer as: \"user\" only what they asked for, otherwise tell them in WorkMux. Answer message, app_mention and reaction_added as: \"app\".",
@@ -409,14 +428,14 @@ const cursorProp = { type: "string", description: "next_cursor of the previous p
 const asProp = {
   type: "string",
   enum: ["user", "app"],
-  description: "user: as the connected person (their name, every conversation they are in; default when a user token is connected); app: as the app's bot (default otherwise)",
+  description: "user: as the connected person (their name, every conversation they are in; default when a person is connected); app: as the app's bot (default otherwise)",
 };
 
 const TOOLS = [
   {
     name: "send_message",
     title: "Send a Slack message",
-    description: "Post a message to a channel or DM (chat.postMessage), or reply in a thread with thread_ts. Text is Slack mrkdwn: *bold*, _italic_, `code`, <@U123> mentions, <https://example.com|label> links. Posts as the connected person by default when a user token is connected, as the app with as: \"app\". Returns {channel, ts, thread_ts, as}; pass thread_ts to reply in the same thread.",
+    description: "Post a message to a channel or DM (chat.postMessage), or reply in a thread with thread_ts. Text is Slack mrkdwn: *bold*, _italic_, `code`, <@U123> mentions, <https://example.com|label> links. Posts as the connected person by default when there is one, as the app with as: \"app\". Returns {channel, ts, thread_ts, as}; pass thread_ts to reply in the same thread.",
     inputSchema: {
       type: "object",
       additionalProperties: false,
@@ -434,7 +453,7 @@ const TOOLS = [
   {
     name: "read_channel",
     title: "Read a Slack channel",
-    description: "Newest messages of a channel or DM first (conversations.history): ts, user, text, thread_ts, reply_count, reactions. Page with cursor; oldest/latest are ts bounds. Replies in threads are not included: read them with read_thread.",
+    description: "Newest messages of a channel or DM first (conversations.history): ts, user, text, thread_ts, reply_count, reactions. Page with cursor; oldest/latest are ts bounds. Replies in threads are not included: read them with read_thread. The shared WorkMux Slack app gets at most 15 messages per call, one call per minute.",
     inputSchema: {
       type: "object",
       additionalProperties: false,
@@ -453,7 +472,7 @@ const TOOLS = [
   {
     name: "read_thread",
     title: "Read a Slack thread",
-    description: "A thread (conversations.replies): its first message, then the replies, oldest first.",
+    description: "A thread (conversations.replies): its first message, then the replies, oldest first. Page with cursor. The shared WorkMux Slack app gets at most 15 messages per call, one call per minute.",
     inputSchema: {
       type: "object",
       additionalProperties: false,
@@ -502,7 +521,7 @@ const TOOLS = [
   {
     name: "search",
     title: "Search Slack messages",
-    description: "Search messages (search.messages) with Slack's query syntax, e.g. \"deploy in:#ops from:@anna after:2026-01-01\". Needs a user token with search:read (Slack (user token) connection or SLACK_USER_TOKEN); finds what that user can see.",
+    description: "Search messages (search.messages) with Slack's query syntax, e.g. \"deploy in:#ops from:@anna after:2026-01-01\". Needs a connected person with the search:read scope; finds what that person can see.",
     inputSchema: {
       type: "object",
       additionalProperties: false,
@@ -519,7 +538,7 @@ const TOOLS = [
   {
     name: "add_reaction",
     title: "React to a Slack message",
-    description: "Add an emoji reaction to a message (reactions.add), as the connected person by default when a user token is connected, as the app with as: \"app\". An existing reaction of the same identity counts as success.",
+    description: "Add an emoji reaction to a message (reactions.add), as the connected person by default when there is one, as the app with as: \"app\". An existing reaction of the same identity counts as success.",
     inputSchema: {
       type: "object",
       additionalProperties: false,
@@ -638,7 +657,7 @@ async function callTool(name, a, extra) {
     // user_id and bot_id on the top level are the app's, as before the person's identity was added.
     return textResult({
       active: bot?.source ?? "none",
-      description: bot ? SOURCE_TEXT[bot.source] : 'No bot token: the tools act only as the connected person; as: "app" and the app\'s events need the Slack OAuth connection or SLACK_BOT_TOKEN.',
+      description: bot ? SOURCE_TEXT[bot.source] : 'No bot token: the tools act only as the connected person; as: "app" and the app\'s events need the app connected in the Slack access or SLACK_BOT_TOKEN.',
       team: team?.team,
       team_id: team?.team_id,
       url: team?.url,

@@ -406,7 +406,7 @@ const SETUP_TEXT = [
   "Set it up once:",
   "1. On the printer's screen turn on LAN Only mode and Developer Mode (firmware from 2025 lets third-party tools control the printer only with both on). X1/P1/H2 series: Settings → Network / WLAN; A1 series: Settings → LAN Only.",
   "2. Note the IP address (network settings), the serial number (Settings → Device) and the access code (shown next to LAN Only; it changes when LAN Only is switched).",
-  "3. In WorkMux set the secrets BAMBU_PRINTER_IP, BAMBU_SERIAL and BAMBU_ACCESS_CODE (Project settings → Plugins → Bambu Lab) and, optionally, BAMBU_PRINTER_MODEL.",
+  "3. In WorkMux fill in the Bambu Lab access (Project settings → Plugins → Bambu Lab): the IP address BAMBU_PRINTER_IP, the serial number BAMBU_SERIAL, the access code BAMBU_ACCESS_CODE and, optionally, the model BAMBU_PRINTER_MODEL.",
   "4. The plugin must run on a Docker host in the same network as the printer: pin the plugin to that host in the project's plugin settings. A DHCP reservation keeps the printer's IP from changing.",
 ].join("\n");
 
@@ -424,7 +424,7 @@ const DEV_MODE_TEXT =
   "Check on the printer's screen that LAN Only mode and Developer Mode are both on: firmware from 2025 accepts commands from third-party tools only then (it may still send status without them).";
 
 const ACCESS_CODE_TEXT = (cfg, via) =>
-  `The printer at ${cfg.ip} refused the access code (${via}). Read the current access code on the printer's screen (next to LAN Only; it changes whenever LAN Only is switched) and update the secret BAMBU_ACCESS_CODE in WorkMux. ${DEV_MODE_TEXT}`;
+  `The printer at ${cfg.ip} refused the access code (${via}). Read the current access code on the printer's screen (next to LAN Only; it changes whenever LAN Only is switched) and update BAMBU_ACCESS_CODE in the plugin's Bambu Lab access in WorkMux. ${DEV_MODE_TEXT}`;
 
 function unreachableText(cfg, port, reason) {
   return [
@@ -782,7 +782,7 @@ async function printControl(a, signal) {
 const INSTRUCTIONS = [
   "Bambu Lab 3D printing: slice models with OrcaSlicer and print them on a Bambu Lab printer in the local network.",
   `Models are files in ${WORK_DIR} (STL, 3MF, STEP, OBJ): bring them in with plugin_upload_file; hand the .gcode.3mf and the preview PNG over with plugin_download_file.`,
-  "slice works without a printer. printer_status, print, print_control and print_status need the secrets BAMBU_PRINTER_IP, BAMBU_SERIAL and BAMBU_ACCESS_CODE and the printer in LAN Only mode with Developer Mode on.",
+  "slice works without a printer. printer_status, print, print_control and print_status need the printer's IP address, serial number and access code in the plugin's Bambu Lab access and the printer in LAN Only mode with Developer Mode on.",
   "Always ask the user before print (it uses filament and moves the machine; the plate must be empty) and pass confirm: true only after they agree.",
 ].join("\n");
 
@@ -801,7 +801,7 @@ const TOOLS = [
       properties: {
         path: { type: "string", description: "Model file in /work (.stl, .3mf, .step/.stp, .obj)" },
         output: { type: "string", description: "Output .gcode.3mf in /work (default: next to the model, <name>.gcode.3mf)" },
-        printer_model: { type: "string", description: "Printer model, e.g. X1C, X1E, P1S, P1P, P2S, A1, A1 mini, H2D, H2S (default: the BAMBU_PRINTER_MODEL secret, else X1C)" },
+        printer_model: { type: "string", description: "Printer model, e.g. X1C, X1E, P1S, P1P, P2S, A1, A1 mini, H2D, H2S (default: BAMBU_PRINTER_MODEL of the plugin's access, else X1C)" },
         nozzle: { type: "number", enum: [0.2, 0.4, 0.6, 0.8], description: "Nozzle diameter in mm (default 0.4)" },
         filament: { type: "string", description: 'Filament profile name without the printer suffix, e.g. "Bambu PLA Basic", "Bambu PETG HF", "Generic PLA" (default: the printer\'s default PLA)' },
         layer_height: { type: "number", minimum: 0.04, maximum: 0.64, description: "Layer height in mm (default from the profile, 0.2 for a 0.4 nozzle)" },

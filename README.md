@@ -45,10 +45,10 @@ workmux-tools/
 | Plugin | What it does |
 | --- | --- |
 | [`solidcraft`](solidcraft/) | [SolidCraft](https://solidcraft.io) parametric CAD: design parts, measure, render PNG, export STL/STEP/3MF/GLB |
-| [`gws`](gws/) | Google Workspace through the [Google Workspace CLI](https://github.com/googleworkspace/cli): Drive, Sheets, Docs, Slides, Gmail, Calendar, Tasks, Chat… Generic `run` / `schema` / `help` tools; auth by a WorkMux OAuth token, an access token or a service account key (all optional secrets) |
-| [`slack`](slack/) | Slack through the Web API: send messages and thread replies, read channels and threads, search, reactions, channels and users, as the app's bot or as the connected person (writes under their name, reads their DMs). Mentions of the app, DMs, reactions, and DMs and mentions of the connected person wake the bot (plugin `events`; WorkMux subscribes the webhook, or `events_subscribe` returns the steps for a person). Auth by WorkMux Slack OAuth connections (bot and user token) or token secrets |
-| [`bambulab`](bambulab/) | Bambu Lab 3D printing: slice STL/3MF/STEP/OBJ with the [OrcaSlicer](https://github.com/OrcaSlicer/OrcaSlicer) CLI and Bambu Lab profiles (.gcode.3mf, plate preview, time and grams), send it to the printer and start, pause, resume or stop the print, read status, AMS trays and HMS errors. LAN mode only (FTPS + MQTT); printer IP, serial and access code are optional secrets |
-| [`homeassistant`](homeassistant/) | Wake a computer through [Home Assistant](https://www.home-assistant.io): press its Wake on LAN button or switch, or send a magic packet to a MAC address, then check an entity's state. Talks to the REST API with a long-lived access token (`HA_URL` and `HA_TOKEN` are required secrets); no other Home Assistant services can be called |
+| [`gws`](gws/) | Google Workspace through the [Google Workspace CLI](https://github.com/googleworkspace/cli): Drive, Sheets, Docs, Slides, Gmail, Calendar, Tasks, Chat… Generic `run` / `schema` / `help` tools; one Google Workspace access: a connected Google account, or a service account key or an access token |
+| [`slack`](slack/) | Slack through the Web API: send messages and thread replies, read channels and threads, search, reactions, channels and users, as the app's bot or as the connected person (writes under their name, reads their DMs). Mentions of the app, DMs, reactions, and DMs and mentions of the connected person wake the bot (plugin `events`; WorkMux subscribes the webhook, or `events_subscribe` returns the steps for a person). One Slack access: one consent connects the app and the person, direct tokens are an advanced alternative |
+| [`bambulab`](bambulab/) | Bambu Lab 3D printing: slice STL/3MF/STEP/OBJ with the [OrcaSlicer](https://github.com/OrcaSlicer/OrcaSlicer) CLI and Bambu Lab profiles (.gcode.3mf, plate preview, time and grams), send it to the printer and start, pause, resume or stop the print, read status, AMS trays and HMS errors. LAN mode only (FTPS + MQTT); one Bambu Lab access with the printer's IP, serial and access code, not needed for slicing |
+| [`homeassistant`](homeassistant/) | Wake a computer through [Home Assistant](https://www.home-assistant.io): press its Wake on LAN button or switch, or send a magic packet to a MAC address, then check an entity's state. Talks to the REST API with one Home Assistant access (address and long-lived access token); no other Home Assistant services can be called |
 | [`blendercraft`](blendercraft/) | Headless [Blender](https://www.blender.org) 4.5 LTS for game 3D models: model, unwrap UVs, add materials, rigs and animation with bpy scripts, read polycount, materials, UV layers and armatures, render PNG previews, decimate, import GLB/FBX/OBJ/STL, export GLB/FBX/OBJ/STL/USD. Cycles renders on an NVIDIA GPU when the machine has one (`gpu: optional`), else on the CPU |
 | [`photocraft`](photocraft/) | [PhotoCraft](https://getartcraft.com/apps/photocraft) image editor (ArtCraft): open photos and PSD/TIFF/HEIC/XCF…, crop, filters, adjustments, layers and masks through 500+ commands, export PNG/JPEG/WebP/TIFF/PSD |
 | [`vectorcraft`](vectorcraft/) | [VectorCraft](https://getartcraft.com/apps/vectorcraft) vector illustration (ArtCraft): open SVG/PDF/AI/EPS, draw shapes, paths and type, effects, Pathfinder, export SVG/PDF/PNG |
@@ -111,9 +111,34 @@ Create a folder with a `workmux-plugin.json`, a `Dockerfile` and the MCP server.
 }
 ```
 
-Secrets are declared by name only (`"secrets": [{ "env": "API_KEY", "description": "...", "required": false }]`);
-their values are picked from the project's passwords in WorkMux. A required secret (the default) blocks the build
-until it is set, so mark secrets the plugin can start without as `"required": false`. Never put secrets into this repository — it is public.
+A plugin that works with a service declares one `access` to it — an OAuth account, named fields or both. WorkMux draws
+one form from it and keeps the values together:
+
+```json
+"access": {
+  "service": "my-service",
+  "label": "My Service",
+  "fields": [
+    { "name": "MY_SERVICE_URL", "label": "Address", "help": "Settings → Network", "secret": false, "required": true },
+    { "name": "MY_SERVICE_TOKEN", "label": "API token", "help": "Settings → API tokens", "required": true },
+    { "name": "MY_SERVICE_PROJECT", "label": "Default project", "secret": false, "required": false, "advanced": true }
+  ]
+}
+```
+
+- `name` is the environment variable in the container. Keep it when you change an existing plugin, saved values are
+  bound to it.
+- A field is secret and required by default. Mark addresses, models and other plain values `"secret": false` and fields
+  the plugin can start without `"required": false`: a missing required field blocks the build. `"advanced": true` puts a
+  field under Advanced in the form.
+- `"use": "workmux"` keeps a field on the WorkMux server, the container never gets it. The signing secret in
+  `events.verify.secretEnv` must be such a field.
+- `oauth.identities` lists the accounts of the service (`app`, for Slack also `user`), all granted by one consent. WorkMux
+  sends a fresh token of each in its request `header`. See [`slack/`](slack/workmux-plugin.json).
+
+Secrets that are not an access to one service are declared by name only (`"secrets": [{ "env": "API_KEY",
+"description": "...", "required": false }]`) and picked from the project's passwords in WorkMux. `access` cannot be combined
+with `secrets` or `oauth`. Never put secret values into this repository — it is public.
 
 ### The contract
 
@@ -143,15 +168,15 @@ plain CLI with a few generic tools and optional credentials.
 `pluginVersion` is the version of the plugin (semver, the first one is `1.0.0`); `version` stays `1`, it is the
 version of the manifest format. `changelog` says what changed in this version, in a short text or an `https://` URL.
 WorkMux compares `pluginVersion` on the repository's ref with the installed one and offers an update when it is
-higher. An update keeps the plugin's id, so its secrets, OAuth connections and bots stay; running instances finish
+higher. An update keeps the plugin's id, so its access, secrets, OAuth connections and bots stay; running instances finish
 on the old version and switch at their next start.
 
 **Every change of the image or the manifest raises `pluginVersion`** and rewrites `changelog`:
 
 - **patch** — a fix, a dependency pin or sha256 bump that does not change the tools;
-- **minor** — a new tool or argument, a new optional secret, a new upstream release;
-- **major** — a removed or renamed tool, a changed slug, a new required secret, `persist` data the previous version
-  cannot read.
+- **minor** — a new tool or argument, a new optional secret or access field, a new upstream release;
+- **major** — a removed or renamed tool, a changed slug, a new required secret or access field, a renamed field, `persist`
+  data the previous version cannot read.
 
 A change of documentation only (`*.md`, `docs/`) needs no bump. A change of
 [`craft-common/`](craft-common/) changes every ArtCraft plugin and bumps each of their manifests. The plugin gate

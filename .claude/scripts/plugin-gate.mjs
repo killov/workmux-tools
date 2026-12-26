@@ -32,12 +32,9 @@ const SCHEMAS = {
   "workmux-plugin.json": "https://app.workmux.com/schemas/workmux-plugin.v1.json",
   "workmux-tool.json": "https://app.workmux.com/schemas/workmux-tool.v1.json",
 };
-// Lokální schéma místo nasazeného: env WORKMUX_PLUGIN_SCHEMA, jinak vendorovaná kopie ze SPRINT1
-// (killov/workmuxtool), protože app.workmux.com ještě nezná `events`. todo: smazat kopii, až
-// app.workmux.com nasadí WOR-756.
-const VENDORED_PLUGIN_SCHEMA = path.join(ROOT, ".claude", "scripts", "schemas", "workmux-plugin.v1.schema.json");
+// Lokální schéma místo nasazeného, pro manifest s poli, která app.workmux.com ještě nezná.
 const SCHEMA_OVERRIDES = {
-  "workmux-plugin.json": process.env.WORKMUX_PLUGIN_SCHEMA || (fs.existsSync(VENDORED_PLUGIN_SCHEMA) ? VENDORED_PLUGIN_SCHEMA : null),
+  "workmux-plugin.json": process.env.WORKMUX_PLUGIN_SCHEMA,
 };
 const MAX_TOOL_NAME = 64;
 const TOOL_NAME_RE = /^[A-Za-z0-9_-]+$/;
@@ -270,6 +267,16 @@ function conventionChecks(dir, manifest) {
   if (manifestFile(dir) === "workmux-plugin.json" && manifest.pluginVersion === undefined) errors.push(`${dir}/workmux-plugin.json: chybí pluginVersion (semver, první verze 1.0.0)`);
   for (const s of manifest.secrets || []) {
     if (s.required === undefined) warnings.push(`secret ${s.env}: bez "required" je povinný a blokuje build — je to záměr?`);
+  }
+  if (manifest.access && (manifest.secrets || manifest.oauth)) errors.push(`${dir}: "access" nejde kombinovat se "secrets" a "oauth"`);
+  const fields = manifest.access?.fields || [];
+  for (const f of fields) {
+    if (f.required === undefined) warnings.push(`pole access ${f.name}: bez "required" je povinné a blokuje build — je to záměr?`);
+  }
+  // Podpisový klíč událostí smí znát jen server WorkMuxu, schéma vazbu mezi sekcemi nehlídá.
+  const secretEnv = manifest.events?.verify?.secretEnv;
+  if (manifest.access && secretEnv && !fields.some((f) => f.name === secretEnv && f.use === "workmux" && f.secret !== false)) {
+    errors.push(`${dir}: events.verify.secretEnv ${secretEnv} musí být tajné pole access.fields s "use": "workmux"`);
   }
   return { errors, warnings };
 }
