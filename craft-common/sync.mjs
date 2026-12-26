@@ -30,7 +30,7 @@ const readJson = (dir, file) => JSON.parse(fs.readFileSync(path.join(ROOT, dir, 
 const isText = (v) => typeof v === "string" && v !== "";
 const isTextList = (v) => Array.isArray(v) && v.every(isText);
 const isObject = (v) => Boolean(v) && typeof v === "object" && !Array.isArray(v);
-const GUI_CALLS = ["inspect", "saveCopy", "open", "openAsNew", "jobs", "ui", "dismiss"];
+const GUI_CALLS = ["inspect", "saveCopy", "open", "openAsNew", "markDirty", "jobs", "ui", "dismiss"];
 const GUI_STATE = ["path", "name", "revision", "dirty"];
 // Every key of `gui` and its check; all are required except `settings` and `blockedHosts` (README, "The window").
 const GUI_KEYS = {
@@ -47,6 +47,7 @@ const GUI_KEYS = {
   sameDocument: [(v) => isTextList(v) && v.length > 0, "must be a list of keys of state"],
   untouchedRevision: [Number.isInteger, "must be an integer"],
   jobFinished: [isText, "must name a key of a job"],
+  jobStarted: [isText, "must name the key of the job in the answer of a call that started one"],
   dialogs: [(v) => isTextList(v) && v.length > 0, "must be a list of keys in the answer of ui"],
   dialogResult: [isText, "must name a key"],
   discardCommands: [isTextList, "must be a list of command ids"],

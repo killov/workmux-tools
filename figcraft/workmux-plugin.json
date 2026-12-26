@@ -2,7 +2,7 @@
   "$schema": "https://app.workmux.com/schemas/workmux-plugin.v1.json",
   "version": 1,
   "pluginVersion": "1.0.2",
-  "changelog": "Shared craft-common base: optional desktop window (used by FilmCraft only); no change in this plugin.",
+  "changelog": "Fix: a request without a valid path (GET //) on the MCP port no longer ends the plugin, it answers 400.",
   "slug": "figcraft",
   "name": "FigCraft",
   "description": "Headless interface design tool (FigCraft from ArtCraft, open source, written in Rust). Designs app and web screens with frames, auto layout, shapes, text, components, styles, variables and prototype links; opens FigCraft projects, .fig and .sketch files (best effort), SVG and images; exports PNG, JPEG, WebP, SVG and PDF and saves .figcraft projects.",

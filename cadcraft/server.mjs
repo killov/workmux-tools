@@ -561,12 +561,18 @@ function readBody(req) {
 }
 
 const httpServer = createServer(async (req, res) => {
-  const url = new URL(req.url || "/", "http://localhost");
+  let pathname;
   try {
-    if (url.pathname === "/healthz") {
+    ({ pathname } = new URL(req.url, "http://localhost"));
+  } catch {
+    // The request line holds no valid URL (`GET //`).
+    return sendJson(res, 400, { error: "bad request" });
+  }
+  try {
+    if (pathname === "/healthz") {
       return sendJson(res, shuttingDown ? 503 : 200, { ok: !shuttingDown, sessions: sessions.size });
     }
-    if (url.pathname !== MCP_PATH) return sendJson(res, 404, { error: "not found" });
+    if (pathname !== MCP_PATH) return sendJson(res, 404, { error: "not found" });
     if (shuttingDown) return sendJson(res, 503, { jsonrpc: "2.0", error: { code: -32000, message: "server is shutting down" }, id: null });
 
     const body = req.method === "POST" ? await readBody(req) : undefined;

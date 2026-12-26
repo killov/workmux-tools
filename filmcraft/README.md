@@ -79,14 +79,16 @@ app's file dialogs (they start in `/work`) and sound. Somebody whose role only a
 everything, their input is dropped on the server. How it works is in
 [`craft-common/`](../craft-common/README.md#the-window).
 
-**The window does not open yet**: part of its contract with WorkMux is not confirmed, and until it is, the plugin refuses
-to open it.
-
 Good to know:
 
 - Opening and closing keeps the project, its path and unsaved changes, and never writes the project file. The **undo
   history is lost** in both directions.
 - A running export finishes first; the page says so.
+- WorkMux marks the files a person changed in the window. A project the person saves while a tool call of the bot runs is
+  not marked.
+- Uploaded projects can be opened and saved over. Into a folder created by an upload the app cannot write: it reports
+  "Permission denied", the page says it too, and the project has to be saved elsewhere in `/work`. Unsaved changes of
+  such a project continue without a path after the window closes.
 - While a person has a dialog open, the bot's calls are refused with a message. Commands that would discard a person's
   unsaved work are refused as well.
 - `render_preview` and `render_frame` return a screenshot of the Program panel while the window is open and move the
@@ -109,10 +111,17 @@ Measured on 2026-12-26 on amd64 in a container with this manifest's limits (4 CP
 | Server ready after start (medians of two runs of 8) | 181 / 235 ms | 222 / 225 ms | |
 | `initialize` (medians of two runs of 8) | 30 / 45 ms | 36 / 39 ms | |
 | Memory of server and engine, new session | 47–49 MB | 45–48 MB | |
+| Export of 12 s 1080p30 H.264 with a title (medians of two runs of 5) ¹ | 15.4 / 13.5 s | 15.4 / 14.5 s | |
+| `project_inspect` call (medians of two runs of 5 × 200) ¹ | 3.5 / 2.9 ms | 3.8 / 2.8 ms | |
 | Memory of the container, small project | | 106–124 MB | 239–251 MB |
 | CPU, idle | | 0.0 cores | 0.3 cores, also without a viewer |
 | Memory / CPU, playing 1080p30 H.264 | | | up to 1.4 GB / 2.1–3.6 cores |
 
+¹ Outside the container, both versions in turn on the same 4 cores of a shared machine, the first run next to other load.
+Single exports took 11–22 s with both, more than the medians differ.
+
+- After playback the load returned to idle within a second in three of three tries (0.3 cores, measured for a minute
+  each, outside the container). One earlier measurement had 2.2 cores after stopping; it did not come back.
 - Opening took 1.2–1.8 s and closing 0.4–0.6 s with a project of a few clips.
 - Playing 1080p on the CPU is not smooth: the test clip ran at about 8 frames per second. Use proxies or a lower
   playback resolution. The memory and CPU limits of the manifest did not have to change.
@@ -140,7 +149,7 @@ checksums in `craft.json` from the release's `SHA256SUMS.txt` (no `-rc` releases
 | `MAX_SESSIONS` | `4` | FilmCraft processes at once; the least recently used is closed beyond it (logged; its client gets a 404 that says so) |
 | `CRAFT_GUI_PORT` | `8081` | HTTP port of the window (`gui.port` in `craft.json`) |
 | `CRAFT_GUI_DIR` | `~/.craft-window` | working files of the window, outside `/work` |
-| `CRAFT_GUI_CONTRACT` | — | tests only, see [`craft-common/`](../craft-common/README.md#the-window) |
+| `WORKMUX_UI_TOKEN` | — | secret that WorkMux sends with every request of the window; without it the window stays closed ([contract](../craft-common/README.md#the-contract-with-workmux)) |
 | `FILMCRAFT_*` | — | passed to the headless `filmcraft-cli` |
 
 ## Run locally

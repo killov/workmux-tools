@@ -4,6 +4,7 @@ body { display: flex; flex-direction: column; background: #161616; color: #eee; 
 [hidden] { display: none !important; }
 header { display: flex; align-items: center; gap: 8px; padding: 4px 8px; border-bottom: 1px solid #333; }
 #state { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#uploaded { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: #9ecbff; }
 button { padding: 3px 10px; border: 1px solid #555; border-radius: 4px; background: #2a2a2a; color: inherit; font: inherit; cursor: pointer; }
 button:hover { background: #383838; }
 button:focus-visible, textarea:focus-visible { outline: 2px solid #6aa2ff; outline-offset: 1px; }

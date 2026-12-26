@@ -2,7 +2,7 @@
   "$schema": "https://app.workmux.com/schemas/workmux-plugin.v1.json",
   "version": 1,
   "pluginVersion": "1.0.2",
-  "changelog": "Shared craft-common base: optional desktop window (used by FilmCraft only); no change in this plugin.",
+  "changelog": "Fix: a request without a valid path (GET //) on the MCP port no longer ends the plugin, it answers 400.",
   "slug": "photocraft",
   "name": "PhotoCraft",
   "description": "Headless PSD-compatible image editor (PhotoCraft from ArtCraft, open source, written in Rust). Opens photos and layered documents (PSD/PSB, TIFF, PNG, JPEG, WebP, HEIC, XCF, Krita, OpenRaster, SVG…), edits them with 500+ commands of the desktop app — crop and resize, layers and masks, adjustment layers, filters (sharpen, blur, noise…), brightness/contrast, levels, curves, type — renders PNG previews and exports PNG, JPEG, WebP, TIFF, PSD and more.",

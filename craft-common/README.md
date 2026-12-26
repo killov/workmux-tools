@@ -142,9 +142,10 @@ app, the same headless child per session.
 
 | File in `gui/` | What it does |
 | --- | --- |
-| `contract.mjs` | the contract with WorkMux: paths, headers, who may open the window and who may only watch |
+| `contract.mjs` | the contract with WorkMux: paths, headers, roles, states and the shape of the answers |
 | `manager.mjs` | opens and closes the window, swaps the engine under a session, crash, several sessions |
 | `documents.mjs` | copies the document from one engine to the other under its own path |
+| `files.mjs` | the list of files in `/work` for WorkMux and which of them a person changed |
 | `desktop.mjs` | the processes: Xvnc, openbox, PulseAudio, the application, a proxy that blocks its update check |
 | `web.mjs`, `rfb.mjs`, `web/` | HTTP and WebSockets on `ui.port`, the input filter for viewers, the page (noVNC) |
 | `install.sh`, `conf/` | Debian packages and configuration for the image |
@@ -154,31 +155,73 @@ app, the same headless child per session.
   `Mcp-Session-Id` stays. When a step fails, the session keeps its headless engine and the page shows the reason.
 - **Close.** The same way back. An unsaved document keeps its path: the engine reads the state from that path while the
   original file waits next to it, then the original returns by rename, unchanged. A journal (`swap.json`) puts it back
-  when the plugin is killed in between. The undo history does not move.
+  when the plugin is killed in between. Then `markDirty` tells the engine that the document is not saved. The undo history
+  does not move.
 - **Calls while the window is open.** The bot has the same tools. An open dialog refuses a call at once instead of
-  letting it wait; commands that would discard a person's unsaved work are refused; when the person changed the document,
-  the next result says so. These notes are text in the tool result, independent of the platform.
+  letting it wait; commands that would discard a person's unsaved work are refused. When the person changed the document,
+  the next result carries it once in `_meta` and WorkMux tells the agent. Everything else the agent has to know (a crash,
+  a changed path) is a note in the text of the result.
 - **Crash.** A copy is taken 2 s after the last input or call and every 10 s during constant work. When the application
-  ends, the session continues headless from it, the log and the next result say how old it was.
+  ends, the session continues headless from it, the log and the next result say how old it was. WorkMux gets the state
+  `error` and its Open button starts the application again.
 - **Several sessions.** The window shows the session that worked last. It stays where it is while a person was active in
   the last 5 minutes or has unsaved work there. A window without a session is taken over by the first new one; unsaved
   work that no session can take is saved as `/work/<name>-window-<time>.<extension>`.
-- **Input.** Everybody whose role is not the full one only watches: `rfb.mjs` drops keys, mouse, clipboard and resizing
+- **Input.** Everybody whose role is not `control` only watches: `rfb.mjs` drops keys, mouse, clipboard and resizing
   on the server. Every request and WebSocket needs the token.
-- A window nobody looks at closes after `SESSION_IDLE_MINUTES`.
+- **Files a person changed.** A file counts as the person's when it was written in the open window after their first
+  input, outside every tool call, not by a background export of the agent (`jobStarted`) and not by another user (an
+  upload), or when the agent saved their unsaved work. A file the person saves during a running tool call is therefore not
+  recognized. The times are kept in `/work/.workmux-window.json`, created with the first such file.
+- **Uploaded files** belong to root (0644), the plugin runs as `node`. An application that saves into a new file and
+  renames it over the old one, like FilmCraft, can save over them. Into a folder created by an upload nobody but root can
+  write; the page says so and the project has to be saved elsewhere in `/work`.
+- WorkMux closes a window nobody watches after 3 minutes. If no close arrives, it closes after `SESSION_IDLE_MINUTES`.
 
-**The contract is not confirmed yet.** The manifest schema documents the paths, the port and the name of the token
-header. How the plugin learns the token, what protects open and close, and the role header are `UNCONFIRMED` in
-`contract.mjs`. Until they are filled in, `open` answers 503 and the window does not open. `CRAFT_GUI_CONTRACT` (JSON with
-`uiToken`, `callHeader`, `callSecret`, `roleHeader`, `fullRole`) fills them for tests:
+### The contract with WorkMux
 
-```bash
-docker run --rm -p 8080:8080 -p 8081:8081 -e CRAFT_GUI_CONTRACT='{"uiToken":"t","callHeader":"x-test-call",
-  "callSecret":"s","roleHeader":"x-test-role","fullRole":"edit"}' workmux-plugin-filmcraft
-curl -X POST -H 'x-test-call: s' http://localhost:8080/workmux/ui/open
+All names are in `contract.mjs`. WorkMux starts the container with a secret in `WORKMUX_UI_TOKEN` and sends it in the
+header `x-workmux-ui-token` with every request to both ports; without it, or without the variable, the answer is 401. The
+plugin removes the variable from its environment at start, so no process it starts gets it, and never logs it.
+
+| Call on `mcp.port` | |
+| --- | --- |
+| `GET /workmux/ui` | the state; asked every few seconds, answered without the engine |
+| `POST /workmux/ui/open` | opens the window, or starts it again after an error; answers at once with `opening` |
+| `POST /workmux/ui/close` | closes it; answers at once, a running export finishes first |
+
+All three answer 200 with
+
+```json
+{
+  "state": "closed | opening | open | error",
+  "error": "only with the state error",
+  "humanChangedAt": "the newest one of files",
+  "files": [{ "path": "a.fcproj", "size": 1, "modifiedAt": "ISO", "humanChangedAt": "only on files a person changed" }],
+  "webSocketPaths": ["/vnc", "/audio", "/status"]
+}
 ```
 
-The page then needs a proxy that adds `x-workmux-ui-token: t` and `x-test-role: edit` to every request.
+`files` has at most 200 entries and 200 kB: those a person changed first, then the newest. Hidden files and symlinks are
+left out. WorkMux shows the page only in the state `open`.
+
+On `ui.port` the header `x-workmux-ui-role` says what the person may do: `control` works, `view` and anything else only
+watches. The page runs in a frame; after an upload WorkMux posts `{ "type": "workmux:file-uploaded", "path": … }` to it
+from the same origin, and the page shows where the file is.
+
+A change by a person comes once with the next tool result:
+`"_meta": { "workmux/human-changed": { "summary": "…" } }`.
+
+To try it without WorkMux:
+
+```bash
+docker run --rm -p 8080:8080 -p 8081:8081 -e WORKMUX_UI_TOKEN=test workmux-plugin-filmcraft
+curl -X POST -H 'x-workmux-ui-token: test' http://localhost:8080/workmux/ui/open
+curl -H 'x-workmux-ui-token: test' http://localhost:8080/workmux/ui
+```
+
+The page at port 8081 then needs a proxy that adds `x-workmux-ui-token: test` and `x-workmux-ui-role: control` to every
+request and WebSocket.
 
 ### The `gui` key
 
@@ -192,11 +235,12 @@ The page then needs a proxy that adds `x-workmux-ui-token: t` and `x-test-role: 
 | `recovery` | how to start with an unsaved document: files the application offers for recovery after a crash. `dir` (in the window's `HOME`; its parent is emptied first), the names `snapshot` and `session`, the `content` of the session file (`{path}`, `{name}`, `{time}`, `{bytes}`) and the arguments `args` |
 | `bridge` | `args` of `<app>-cli mcp` that connect it to the application (the switch and the form of the address differ: `--bridge 127.0.0.1:{port}`, `--connect …`, `--attach {port}`) and `tokenEnv`, the variable both sides read the control token from |
 | `extension` | of the document files |
-| `calls` | tool calls (`name`, `arguments`) for `inspect`, `saveCopy` (`{path}`), `open` (`{path}`), `openAsNew` (`{path}`, `{name}`; a document without a path), `jobs` (a list), `ui` and `dismiss` (closes a dialog) |
+| `calls` | tool calls (`name`, `arguments`) for `inspect`, `saveCopy` (`{path}`), `open` (`{path}`), `openAsNew` (`{path}`, `{name}`; a document without a path), `markDirty` (makes the engine take the open document for unsaved without changing it, e.g. a step and its undo), `jobs` (a list), `ui` and `dismiss` (closes a dialog) |
 | `state` | where the answer of `inspect` has `path`, `name`, `revision` and `dirty`; further keys may be added for `sameDocument` |
 | `sameDocument` | keys of `state` that must be equal after the move |
 | `untouchedRevision` | highest `revision` of a document nobody has changed |
 | `jobFinished` | key of a job that is true when it is done |
+| `jobStarted` | key of the job in the answer of a call that goes on in the background; the `path` next to it is the file it writes |
 | `dialogs`, `dialogResult` | keys in the answer of `ui` that are set while a dialog is open, and the key in the answer of a command that opened one |
 | `discardCommands` | command ids that replace the document without asking |
 | `settings` | optional; JSON files in the window's `HOME` and the values set in them before each start (no welcome dialog, no auto-save into `/work`) |
@@ -211,8 +255,10 @@ The page then needs a proxy that adds `x-workmux-ui-token: t` and `x-test-role: 
    `Dockerfile` and writes `gui/`.
 3. Manifest: `"ui": { "port": <gui.port>, "path": "/" }`, a minor `pluginVersion`, `changelog`, and what the bot has to
    know in `instructions` (take FilmCraft's). Set `resources` by measurement.
-4. Try it with a person and a bot: switch in both directions with a saved, an unsaved and an unnamed document, a running
-   export, `kill -9` of the application, all file dialogs, typing with diacritics, clipboard, sound.
+4. Try it with `WORKMUX_UI_TOKEN` set, a person and a bot: switch in both directions with a saved, an unsaved and an unnamed
+   document (after closing, `inspect` must still say that it is not saved), a running export, `kill -9` of the application,
+   all file dialogs, saving over a file owned by root, typing with diacritics, clipboard, sound. `GET /workmux/ui` must show
+   the right state and `humanChangedAt` only on files the person saved.
 
 An application whose CLI cannot connect to the desktop program, or that keeps its control token in a file, does not fit
 `gui` yet.
@@ -222,10 +268,11 @@ then writes only `gui/`. By hand:
 
 - `Dockerfile`: install the desktop program, run `gui/install.sh` as root, copy `gui/` and `gui.json`, `npm ci --prefix gui
   --omit=dev`, `EXPOSE` the port (see the `gui:begin` blocks in `Dockerfile.in`);
-- `server.mjs`: `createWindow({ gui, name, cli, workDir, idleMs, env, host: { startBackend, resolveInWork, log } })`, then
-  `adopt(session)` right after a session got its `backend` (`{ client, transport }`), `handleHttp(req, res, pathname)`
-  before the MCP route, `touch()` before sessions are closed as idle or evicted, and `shutdown()` on SIGTERM (see the
-  `gui:begin` blocks in `craft-common/server.mjs`).
+- `server.mjs`: `createWindow({ gui, name, cli, workDir, idleMs, env, host: { startBackend, resolveInWork, log } })`, before the
+  server starts any process (it takes the token out of `env`), then `adopt(session)` right after a session got its `backend` (`{ client, transport }`), `handleHttp(req, res, pathname)`
+  before the MCP route (it answers the three calls of the contract), `touch()` before sessions are closed as idle or evicted, and `shutdown()` on SIGTERM (see the
+  `gui:begin` blocks in `craft-common/server.mjs`). Pass `_meta` of a tool result on to the client, and write files that
+  belong to a result (inline images) in the same turn as it arrives, or they count as a person's.
 
 ## New Craft plugin
 

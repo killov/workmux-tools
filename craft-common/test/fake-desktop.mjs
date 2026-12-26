@@ -65,6 +65,13 @@ class Engine {
         this.load(p.template, null);
         this.doc.name = p.name;
         return {};
+      case "mark_dirty":
+        this.revision++;
+        this.dirty = true;
+        return {};
+      case "write":
+        fs.writeFileSync(p.path, p.text ?? "x");
+        return {};
       case "new_project":
         this.doc = { items: [], name: "Untitled" };
         this.path = null;
@@ -78,9 +85,10 @@ class Engine {
           job.finished = true;
           return this.save(p.path);
         });
-        return p.wait ? done : { job: job.id };
+        return p.wait ? done : { job: job.id, path: p.path };
       }
       case "jobs":
+        if (this.inWindow && fs.existsSync(path.join(process.env.HOME, "no-jobs"))) throw new Error("jobs failed");
         if (fs.existsSync(path.join(process.env.HOME, "slow-jobs"))) await new Promise((resolve) => setTimeout(resolve, 1_500));
         return this.jobs;
       case "ui":
@@ -94,7 +102,7 @@ class Engine {
   }
 }
 
-const TOOLS = ["inspect", "add", "save", "save_copy", "open", "new_from", "new_project", "export", "jobs", "ui", "dismiss"];
+const TOOLS = ["inspect", "add", "save", "save_copy", "open", "new_from", "mark_dirty", "write", "new_project", "export", "jobs", "ui", "dismiss"];
 
 async function cli() {
   const { Server } = await import("@modelcontextprotocol/sdk/server/index.js");
@@ -120,6 +128,7 @@ async function cli() {
         socket.write(`${JSON.stringify({ id, token: process.env.FAKECRAFT_CONTROL_TOKEN, name, params })}\n`);
       });
   } else {
+    await new Promise((resolve) => setTimeout(resolve, Number(process.env.FAKECRAFT_START_MS ?? 0)));
     const engine = new Engine(false);
     run = (name, params) => engine.run(name, params);
   }
@@ -160,6 +169,12 @@ function app() {
       }),
     )
     .listen(person);
+}
+
+// The token of the window contract must stay in the plugin.
+if ("WORKMUX_UI_TOKEN" in process.env) {
+  console.error(`WORKMUX_UI_TOKEN reached ${me}`);
+  process.exit(1);
 }
 
 const listen = (file) => net.createServer((socket) => socket.on("error", () => {}).on("data", (d) => fs.appendFileSync(`${file}.received`, d))).listen(file);

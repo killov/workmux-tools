@@ -2,7 +2,7 @@
   "$schema": "https://app.workmux.com/schemas/workmux-plugin.v1.json",
   "version": 1,
   "pluginVersion": "1.0.2",
-  "changelog": "Shared craft-common base: optional desktop window (used by FilmCraft only); no change in this plugin.",
+  "changelog": "Fix: a request without a valid path (GET //) on the MCP port no longer ends the plugin, it answers 400.",
   "slug": "materialcraft",
   "name": "MaterialCraft",
   "description": "Headless procedural PBR material designer in the style of Substance Designer (MaterialCraft from ArtCraft, open source, written in Rust). Builds node graphs (uniform colors, blend, levels, gradient map, warp, pixel processor, FX map, normal…), opens SBS packages and .mcraft archives, imports bitmaps, cooks the basecolor, normal, roughness, metallic, height and ambient occlusion maps, renders a 3D preview as PNG and exports the maps as PNG, JPEG, TGA, WebP, EXR or HDR, the package as .mcraft/.sbs and a portable .mcmat material.",

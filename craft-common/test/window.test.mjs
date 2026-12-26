@@ -20,10 +20,11 @@ import { WebSocket } from "../gui/node_modules/ws/wrapper.mjs";
 
 const COMMON = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
 const FAKE = path.join(COMMON, "test", "fake-desktop.mjs");
-// The names WorkMux uses are not confirmed yet (gui/contract.mjs), so the tests bring their own.
-const CONTRACT = { uiToken: "ui-token", callHeader: "x-test-call", callSecret: "call-secret", roleHeader: "x-test-role", fullRole: "edit" };
-const TOKEN = { "x-workmux-ui-token": "ui-token" };
-const EDITOR = { ...TOKEN, "x-test-role": "edit" };
+const UI_TOKEN = "secret-ui-token";
+const TOKEN = { "x-workmux-ui-token": UI_TOKEN };
+const EDITOR = { ...TOKEN, "x-workmux-ui-role": "control" };
+const VIEWER = { ...TOKEN, "x-workmux-ui-role": "view" };
+const SOCKETS = ["/vnc", "/audio", "/status"];
 
 const tool = (name, args = {}) => ({ name, arguments: args });
 const GUI = {
@@ -40,6 +41,7 @@ const GUI = {
     saveCopy: tool("save_copy", { path: "{path}" }),
     open: tool("open", { path: "{path}" }),
     openAsNew: tool("new_from", { template: "{path}", name: "{name}" }),
+    markDirty: tool("mark_dirty"),
     jobs: tool("jobs"),
     ui: tool("ui"),
     dismiss: tool("dismiss"),
@@ -48,6 +50,7 @@ const GUI = {
   sameDocument: ["path", "items"],
   untouchedRevision: 1,
   jobFinished: "finished",
+  jobStarted: "job",
   dialogs: ["ui.question"],
   dialogResult: "dialog",
   discardCommands: ["newProject"],
@@ -82,7 +85,7 @@ const running = (dir, name) =>
     .filter(Boolean)
     .map(Number);
 
-async function startPlugin({ contract = CONTRACT, prepare, env = {} } = {}) {
+async function startPlugin({ prepare, env = {} } = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "fakewindow-"));
   const work = path.join(dir, "work");
   const state = path.join(dir, "state");
@@ -107,7 +110,7 @@ async function startPlugin({ contract = CONTRACT, prepare, env = {} } = {}) {
       CRAFT_CLI: path.join(dir, "bin", "fakecraft-cli"),
       CRAFT_GUI_DIR: state,
       CRAFT_GUI_PORT: String(uiPort),
-      ...(contract && { CRAFT_GUI_CONTRACT: JSON.stringify(contract) }),
+      WORKMUX_UI_TOKEN: UI_TOKEN,
       ...env,
     },
     stdio: ["ignore", "ignore", "pipe"],
@@ -126,7 +129,17 @@ async function startPlugin({ contract = CONTRACT, prepare, env = {} } = {}) {
     url,
     ui,
     log: () => stderr,
-    post: (action, headers = { "x-test-call": "call-secret" }) => fetch(`${url}/workmux/ui/${action}`, { method: "POST", headers }),
+    post: (action, headers = TOKEN) => fetch(`${url}/workmux/ui/${action}`, { method: "POST", headers }),
+    async uiState() {
+      const res = await fetch(`${url}/workmux/ui`, { headers: TOKEN });
+      assert.equal(res.status, 200);
+      return res.json();
+    },
+    reaches: (state) => waitFor(async () => {
+      const answer = await plugin.uiState();
+      return answer.state === state && answer;
+    }, `the state ${state}`),
+    file: async (name) => (await plugin.uiState()).files.find((f) => f.path === name),
     processes: () => ["Xvnc", "openbox", "pulseaudio", "fakecraft "].flatMap((name) => running(dir, name)),
     appPid: () => running(dir, "fakecraft ")[0],
     async open() {
@@ -145,7 +158,7 @@ async function startPlugin({ contract = CONTRACT, prepare, env = {} } = {}) {
         assert.ok(result, JSON.stringify(error));
         const text = resultText(result);
         const [json, note = ""] = text.split("\nNote: ");
-        return { error: result.isError === true, text, note, json: result.isError ? null : JSON.parse(json) };
+        return { error: result.isError === true, text, note, changed: result._meta?.["workmux/human-changed"]?.summary, json: result.isError ? null : JSON.parse(json) };
       };
       return { mcp, call, inspect: async () => (await call("inspect")).json };
     },
@@ -212,18 +225,20 @@ describe("switching", () => {
     assert.equal(shown.pid, plugin.appPid(), "the agent works in the desktop application");
     await plugin.person("add", { item: "person" });
     const seen = await s.call("inspect");
-    assert.match(seen.note, /A person changed the project/);
-    assert.equal((await s.call("inspect")).note, "", "told once");
+    assert.match(seen.changed, /A person changed the project/);
+    assert.equal(seen.note, "", "not told twice");
+    assert.equal((await s.call("inspect")).changed, undefined, "told once");
     await s.call("add", { item: "agent in window" });
 
     await plugin.close();
     const back = await s.inspect();
-    assert.deepEqual([back.items, back.path], [["saved", "agent", "person", "agent in window"], file]);
+    assert.deepEqual([back.items, back.path, back.dirty], [["saved", "agent", "person", "agent in window"], file, true]);
     assert.equal(s.mcp.sessionId, id);
     assert.equal(fs.readFileSync(file, "utf8"), saved, "the saved file is as it was");
     assert.deepEqual([fs.statSync(file).mtimeMs, fs.statSync(file).ino], [mtimeMs, ino]);
     assert.deepEqual(fs.readdirSync(plugin.work), ["p.fake"]);
     await s.call("save");
+    assert.equal((await s.inspect()).dirty, false);
     assert.deepEqual(JSON.parse(fs.readFileSync(file)).items, back.items, "saving goes to the same path");
   }));
 
@@ -235,9 +250,11 @@ describe("switching", () => {
     assert.deepEqual([shown.items, shown.path, shown.dirty], [["a"], null, true]);
     await plugin.close();
     shown = await s.inspect();
-    assert.deepEqual([shown.items, shown.path, shown.name], [["a"], null, "Untitled"]);
+    assert.deepEqual([shown.items, shown.path, shown.name, shown.dirty], [["a"], null, "Untitled", true]);
     await s.call("save", { path: path.join(plugin.work, "a.fake") });
     await plugin.open();
+    assert.equal((await s.inspect()).dirty, false);
+    await plugin.close();
     assert.equal((await s.inspect()).dirty, false);
   }));
 
@@ -257,6 +274,7 @@ describe("switching", () => {
     await plugin.close();
     const seen = await s.call("inspect");
     assert.deepEqual([seen.json.items, seen.json.path], [["x"], null]);
+    assert.equal(seen.json.dirty, true);
     assert.match(seen.note, /outside/);
   }));
 
@@ -321,6 +339,11 @@ describe("switching", () => {
     const ws = await socket(plugin, "status");
     assert.equal(JSON.parse(await ws.first).state, "failed");
     ws.terminate();
+    const { state, error } = await plugin.uiState();
+    assert.equal(state, "error");
+    assert.match(error, /fakecraft did not start/);
+    await plugin.close();
+    assert.equal((await plugin.uiState()).error, undefined);
   }));
 });
 
@@ -368,6 +391,74 @@ describe("crash", () => {
   test("of the plugin in the middle of a switch: the original file returns", withPlugin({ prepare: swapped }, async (plugin) => {
     assert.equal(fs.readFileSync(path.join(plugin.work, "p.fake"), "utf8"), "original");
     assert.deepEqual(fs.readdirSync(plugin.work), ["p.fake"]);
+  }));
+
+  for (const [what, text] of [["cut off", '{"target":"/wo'], ["without paths", "{}"], ["that is no object", "null"]]) {
+    test(`a journal ${what} does not stop the plugin`, withPlugin({ prepare: ({ state }) => fs.writeFileSync(path.join(state, "swap.json"), text) }, async (plugin) => {
+      assert.match(plugin.log(), /ignoring .*swap\.json/);
+      assert.deepEqual(fs.readdirSync(plugin.state), ["swap.json.broken"]);
+      await plugin.open();
+    }));
+  }
+
+  test("shows as an error, and open starts the application again", withPlugin({}, async (plugin) => {
+    const s = await plugin.session();
+    await s.call("add", { item: "a" });
+    await plugin.open();
+    process.kill(plugin.appPid(), "SIGKILL");
+    const { error } = await plugin.reaches("error");
+    assert.match(error, /FakeCraft ended \(fakecraft ended \(SIGKILL\)\)/);
+    assert.equal((await (await plugin.post("open")).json()).state, "opening");
+    await plugin.reaches("open");
+    assert.deepEqual((await s.inspect()).items, ["a"]);
+  }));
+
+  test("an open during the recovery is not lost", withPlugin({ env: { FAKECRAFT_START_MS: "1000" } }, async (plugin) => {
+    const s = await plugin.session();
+    await s.call("add", { item: "a" });
+    await plugin.open();
+    process.kill(plugin.appPid(), "SIGKILL");
+    await waitFor(() => /window lost/.test(plugin.log()), "the crash");
+    assert.equal((await plugin.uiState()).state, "error");
+    await plugin.post("open");
+    assert.equal((await plugin.uiState()).state, "opening");
+    await plugin.reaches("open");
+    assert.equal((await s.inspect()).pid, plugin.appPid());
+  }));
+
+  // The slow start of the headless engine leaves time to end the application after its project was taken over.
+  const slowEngine = { env: { FAKECRAFT_START_MS: "1500" } };
+  const killDuringHandOver = async (plugin, act) => {
+    const engines = running(plugin.dir, "fakecraft-cli").length;
+    await act();
+    await waitFor(() => running(plugin.dir, "fakecraft-cli").length > engines, "the headless engine to start", 25_000);
+    process.kill(plugin.appPid(), "SIGKILL");
+  };
+
+  test("during a close: the session goes on with everything", withPlugin(slowEngine, async (plugin) => {
+    const s = await plugin.session();
+    await s.call("add", { item: "a" });
+    await plugin.open();
+    await plugin.person("add", { item: "person" });
+    await killDuringHandOver(plugin, () => plugin.post("close"));
+    await plugin.reaches("closed");
+    const seen = await s.call("inspect");
+    assert.deepEqual([seen.json.items, seen.note], [["a", "person"], ""]);
+    assert.match(seen.changed, /A person changed the project/);
+    await plugin.open();
+    assert.equal((await s.inspect()).pid, plugin.appPid());
+  }));
+
+  test("while the window moves to another session: both go on and the window opens", withPlugin(slowEngine, async (plugin) => {
+    const [a, b] = [await plugin.session(), await plugin.session()];
+    await b.call("add", { item: "b" });
+    await a.call("add", { item: "a" });
+    await plugin.open();
+    await killDuringHandOver(plugin, () => b.inspect());
+    await plugin.reaches("open");
+    const [inA, inB] = [await a.inspect(), await b.inspect()];
+    assert.deepEqual([inA.items, inB.items], [["a"], ["b"]]);
+    assert.equal(inB.pid, plugin.appPid());
   }));
 });
 
@@ -439,6 +530,45 @@ describe("sessions", () => {
     assert.deepEqual((await s.inspect()).items, ["person"]);
   }));
 
+  for (const [what, act] of [
+    ["a close", (plugin) => plugin.post("close")],
+    ["a crash", (plugin) => process.kill(plugin.appPid(), "SIGKILL")],
+  ]) {
+    test(`${what} while a session with its own project is offered the window is not lost`, withPlugin({}, async (plugin) => {
+      const [s, first] = [await plugin.session(), await plugin.session()];
+      await s.call("add", { item: "own" });
+      await first.call("add", { item: "a" });
+      await plugin.open();
+      const vnc = await socket(plugin, "vnc");
+      vnc.send(Buffer.concat([HANDSHAKE, KEY]));
+      await delay(200);
+      await fetch(`${plugin.url}/mcp`, { method: "DELETE", headers: { "mcp-session-id": first.mcp.sessionId } });
+      // The window has no session now and asks the other one. Its slow answer leaves time for `act`; then the person at
+      // the window keeps it from moving, which ends the loop.
+      fs.writeFileSync(path.join(plugin.dir, "slow-jobs"), "");
+      await plugin.post("open");
+      await delay(300);
+      await act(plugin);
+      await waitFor(() => !plugin.processes().length, "the rest of the window to stop");
+      await plugin.reaches(what === "a close" ? "closed" : "error");
+      assert.deepEqual((await s.inspect()).items, ["own"]);
+      vnc.terminate();
+    }));
+  }
+
+  test("a window that cannot say whether an export runs stays with its session", withPlugin({}, async (plugin) => {
+    const [a, b] = [await plugin.session(), await plugin.session()];
+    await b.call("add", { item: "b" });
+    await a.call("add", { item: "a" });
+    await plugin.open();
+    const pid = plugin.appPid();
+    fs.writeFileSync(path.join(plugin.state, "home", "no-jobs"), "");
+    await waitFor(async () => (await b.inspect()) && /cannot move the window to another session: jobs: jobs failed/.test(plugin.log()), "the refused move", 25_000);
+    const shown = await a.inspect();
+    assert.deepEqual([shown.items, shown.pid], [["a"], pid]);
+    assert.equal((await plugin.uiState()).state, "open");
+  }));
+
   test("a session that ends while the window asks it leaves the window alone", withPlugin({}, async (plugin) => {
     // The headless engine answers `jobs` slowly, so the session ends in the middle of that question.
     fs.writeFileSync(path.join(plugin.dir, "slow-jobs"), "");
@@ -507,6 +637,32 @@ describe("access", () => {
     await assert.rejects(socket(plugin, "other"), /HTTP 404/);
   });
 
+  test("the calls on the MCP port need the token and the right method", async () => {
+    const url = `${plugin.url}/workmux/ui`;
+    for (const headers of [{}, { "x-workmux-ui-token": "wrong" }, { "x-workmux-ui-token": "" }]) {
+      assert.equal((await fetch(url, { headers })).status, 401);
+      for (const action of ["open", "close"]) assert.equal((await plugin.post(action, headers)).status, 401);
+    }
+    assert.equal((await fetch(`${url}/open`, { headers: TOKEN })).status, 405);
+    assert.equal((await fetch(url, { method: "POST", headers: TOKEN })).status, 405);
+    assert.equal((await plugin.uiState()).state, "open");
+  });
+
+  test("without a token in the environment nobody gets in", withPlugin({ env: { WORKMUX_UI_TOKEN: "" } }, async (closed) => {
+    for (const headers of [{}, { "x-workmux-ui-token": "" }, TOKEN]) assert.equal((await closed.post("open", headers)).status, 401);
+    assert.deepEqual(closed.processes(), []);
+    const none = loadContract({});
+    for (const value of [undefined, "undefined", ""]) assert.equal(none.allows({ headers: { "x-workmux-ui-token": value } }), false);
+  }));
+
+  test("the token stays in the plugin", async () => {
+    // The fake processes end when they find it in their environment (fake-desktop.mjs).
+    const env = { WORKMUX_UI_TOKEN: "t" };
+    loadContract(env);
+    assert.deepEqual(env, {});
+    assert.ok(!plugin.log().includes(UI_TOKEN));
+  });
+
   test("a request line without a valid path is refused", async () => {
     const { hostname, port } = new URL(plugin.ui);
     const status = (headers) =>
@@ -519,15 +675,9 @@ describe("access", () => {
     assert.equal((await fetch(plugin.ui, { headers: TOKEN })).status, 200, "the plugin goes on");
   });
 
-  test("open and close need the platform's secret and POST", async () => {
-    assert.equal((await plugin.post("close", {})).status, 403);
-    assert.equal((await plugin.post("close", { "x-test-call": "wrong" })).status, 403);
-    assert.equal((await fetch(`${plugin.url}/workmux/ui/open`)).status, 405);
-  });
-
   test("only the full role sends input", async () => {
     const received = path.join(plugin.state, "run", "vnc.received");
-    for (const [headers, passes] of [[TOKEN, false], [{ ...TOKEN, "x-test-role": "view" }, false], [EDITOR, true]]) {
+    for (const [headers, passes] of [[TOKEN, false], [VIEWER, false], [{ ...TOKEN, "x-workmux-ui-role": "edit" }, false], [EDITOR, true]]) {
       fs.rmSync(received, { force: true });
       const vnc = await socket(plugin, "vnc", headers);
       vnc.send(HANDSHAKE);
@@ -549,13 +699,116 @@ describe("access", () => {
     ws.terminate();
     await waitFor(() => !running(plugin.dir, "parec").length, "the recording to stop");
   });
+});
 
-  test("without a confirmed contract nothing opens", withPlugin({ contract: null }, async (closed) => {
-    assert.equal((await closed.post("open")).status, 503);
-    assert.deepEqual(closed.processes(), []);
-    const none = loadContract({});
-    assert.equal(none.visitor({ headers: { "x-workmux-ui-token": "null" } }), null);
-    assert.equal(loadContract({ CRAFT_GUI_CONTRACT: '{"uiToken":"t"}' }).visitor({ headers: { "x-workmux-ui-token": "t", null: "null" } }).readOnly, true);
+describe("state for WorkMux", () => {
+  test("through a whole cycle", withPlugin({}, async (plugin) => {
+    assert.deepEqual(await plugin.uiState(), { state: "closed", files: [], webSocketPaths: SOCKETS });
+    const opening = await (await plugin.post("open")).json();
+    assert.deepEqual(opening, { state: "opening", files: [], webSocketPaths: SOCKETS });
+    await plugin.reaches("open");
+    assert.equal((await (await plugin.post("close")).json()).state, "closed");
+    assert.equal((await (await plugin.post("open")).json()).state, "opening", "a close on its way turns around");
+    await plugin.reaches("open");
+    await plugin.close();
+    assert.equal((await plugin.uiState()).state, "closed");
+  }));
+
+  // A person who has pressed a key; their steps then come through plugin.person().
+  const enter = async (plugin) => {
+    const vnc = await socket(plugin, "vnc");
+    vnc.send(Buffer.concat([HANDSHAKE, KEY]));
+    await delay(200);
+    vnc.terminate();
+  };
+
+  test("files a person saved, not the agent's", withPlugin({}, async (plugin) => {
+    const inWork = (name) => path.join(plugin.work, name);
+    const s = await plugin.session();
+    await s.call("add", { item: "agent" });
+    await s.call("save", { path: inWork("p.fake") });
+    await plugin.open();
+    await enter(plugin);
+    await s.call("save");
+    await s.call("write", { path: inWork("agent.txt") });
+    await s.call("export", { path: inWork("background.fake"), ms: 1_500 });
+    // An upload belongs to root in the container, here the test runs as root.
+    fs.writeFileSync(inWork("upload.bin"), "x");
+    fs.chownSync(inWork("upload.bin"), 12345, 12345);
+    fs.symlinkSync("/etc/passwd", inWork("link"));
+    await delay(4_000);
+    let answer = await plugin.uiState();
+    assert.deepEqual(answer.files.map((f) => f.path).sort(), ["agent.txt", "background.fake", "p.fake", "upload.bin"]);
+    assert.deepEqual([answer.humanChangedAt, ...answer.files.map((f) => f.humanChangedAt)], Array(5).fill(undefined));
+    assert.ok(!fs.existsSync(inWork(".workmux-window.json")));
+
+    await plugin.person("add", { item: "person" });
+    assert.equal((await plugin.uiState()).humanChangedAt, undefined, "not saved yet");
+    await plugin.person("save");
+    await waitFor(() => plugin.file("p.fake").then((f) => f.humanChangedAt), "the saved file");
+    fs.mkdirSync(inWork("sub"));
+    await plugin.person("write", { path: inWork("sub/person.txt") });
+    await waitFor(() => plugin.file("sub/person.txt").then((f) => f?.humanChangedAt), "the other file");
+    answer = await plugin.uiState();
+    const changed = answer.files.filter((f) => f.humanChangedAt);
+    assert.deepEqual(changed.map((f) => f.path), ["sub/person.txt", "p.fake"], "the newest first");
+    assert.equal(answer.humanChangedAt, changed[0].humanChangedAt);
+    assert.equal(changed[1].size, fs.statSync(inWork("p.fake")).size);
+    assert.equal(changed[1].modifiedAt, fs.statSync(inWork("p.fake")).mtime.toISOString());
+
+    // Written right before the close, and the switch itself moves p.fake there and back.
+    await s.call("add", { item: "unsaved" });
+    await delay(50);
+    await plugin.person("write", { path: inWork("last.txt") });
+    await plugin.close();
+    await delay(2_100);
+    assert.ok((await plugin.file("last.txt")).humanChangedAt);
+    assert.equal((await plugin.file("p.fake")).humanChangedAt, changed[1].humanChangedAt);
+    fs.rmSync(inWork("last.txt"));
+    await waitFor(async () => (await plugin.uiState()).humanChangedAt === answer.humanChangedAt, "the deleted file to go");
+  }));
+
+  test("a person's unsaved work that the agent saves", withPlugin({}, async (plugin) => {
+    const s = await plugin.session();
+    await plugin.open();
+    await enter(plugin);
+    await plugin.person("add", { item: "person" });
+    await s.call("save", { path: path.join(plugin.work, "in-window.fake") });
+    assert.ok((await waitFor(() => plugin.file("in-window.fake"), "the file")).humanChangedAt);
+    await plugin.person("add", { item: "more" });
+    await plugin.close();
+    await s.call("save", { path: path.join(plugin.work, "after.fake") });
+    assert.ok((await waitFor(() => plugin.file("after.fake"), "the file")).humanChangedAt);
+    await s.call("save", { path: path.join(plugin.work, "agent.fake") });
+    assert.equal((await waitFor(() => plugin.file("agent.fake"), "the file")).humanChangedAt, undefined);
+  }));
+
+  const remembered = "2026-01-02T03:04:05.000Z";
+  const stateFile = (text) => ({ work }) => {
+    fs.writeFileSync(path.join(work, "p.fake"), "{}");
+    fs.writeFileSync(path.join(work, ".workmux-window.json"), text);
+  };
+  test("the times survive a restart", withPlugin({ prepare: stateFile(JSON.stringify({ humanChangedAt: { "p.fake": remembered, "gone.fake": "2026-02-02T00:00:00.000Z" } })) }, async (plugin) => {
+    const answer = await plugin.uiState();
+    assert.deepEqual([answer.files.length, answer.files[0].humanChangedAt, answer.humanChangedAt], [1, remembered, remembered]);
+  }));
+  for (const text of ['{"humanCh', "null", '{"humanChangedAt":{"p.fake":"never"}}']) {
+    test(`a broken state file ${text} does not matter`, withPlugin({ prepare: stateFile(text) }, async (plugin) => {
+      assert.equal((await plugin.file("p.fake")).humanChangedAt, undefined);
+      assert.match(plugin.log(), /ignoring what is broken/);
+    }));
+  }
+
+  const many = ({ work }) => {
+    const deep = path.join(work, ...Array(9).fill("d".repeat(200)));
+    fs.mkdirSync(deep, { recursive: true });
+    for (let i = 0; i < 150; i++) fs.writeFileSync(path.join(deep, `${i}`), "");
+    for (let i = 0; i < 150; i++) fs.writeFileSync(path.join(work, `${i}`), "");
+  };
+  test("many files stay within the limits", withPlugin({ prepare: many }, async (plugin) => {
+    const text = await (await fetch(`${plugin.url}/workmux/ui`, { headers: TOKEN })).text();
+    const { files } = JSON.parse(text);
+    assert.ok(text.length < 256 * 1024 && files.length <= 200 && files.length > 50, `${files.length} files, ${text.length} bytes`);
   }));
 });
 

@@ -7,6 +7,7 @@ import { after, before, describe, test } from "node:test";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import fs from "node:fs";
+import http from "node:http";
 import net from "node:net";
 import os from "node:os";
 import path from "node:path";
@@ -446,6 +447,20 @@ describe("mcpArgs", () => {
         await bridge.stop();
       }
     });
+  }
+});
+
+test("a request line without a valid path is refused and the bridge goes on", async () => {
+  const bridge = await startBridge();
+  try {
+    // fetch() would normalize the path.
+    const status = await new Promise((resolve, reject) => {
+      http.get(bridge.url, { path: "//" }, (res) => resolve(res.resume().statusCode)).on("error", reject);
+    });
+    assert.equal(status, 400);
+    assert.equal((await fetch(`${bridge.url}/healthz`)).status, 200);
+  } finally {
+    await bridge.stop();
   }
 });
 

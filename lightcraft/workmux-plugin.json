@@ -2,7 +2,7 @@
   "$schema": "https://app.workmux.com/schemas/workmux-plugin.v1.json",
   "version": 1,
   "pluginVersion": "1.0.2",
-  "changelog": "Shared craft-common base: optional desktop window (used by FilmCraft only); no change in this plugin.",
+  "changelog": "Fix: a request without a valid path (GET //) on the MCP port no longer ends the plugin, it answers 400.",
   "slug": "lightcraft",
   "name": "LightCraft",
   "description": "Headless photo library and raw developer (LightCraft from ArtCraft, open source, written in Rust; a Lightroom alternative). Imports camera raws (DNG, Canon CR2/CR3, Nikon NEF, Sony ARW, Fujifilm RAF, Olympus ORF, Panasonic RW2, Pentax PEF), JPEG, TIFF, PNG and WebP, develops them non-destructively — exposure, white balance, tone, curves, color, detail, lens corrections, crop, presets and masks through 390 commands — renders previews and exports full-resolution JPEG, TIFF and PNG.",

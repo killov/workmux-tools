@@ -11,6 +11,7 @@ const XK_V = 0x76;
 const IS_MAC = /Mac|iP(hone|ad|od)/.test(navigator.platform);
 const CLIPBOARD_WAIT_MS = 500;
 const RETRY_MS = 1_000;
+const UPLOADED_MS = 20_000;
 
 const LABELS = { opening: "Starting…", open: "", closing: "Closing…", closed: "The window is closed.", failed: "The window could not start.", crashed: "The window ended." };
 
@@ -170,6 +171,20 @@ $("sound").onclick = async () => {
   $("sound").textContent = on ? "Turn sound off" : "Turn sound on";
   rfb?.focus();
 };
+
+// ---------------------------------------------------------------------------------------------
+// WorkMux around the page tells about a file somebody uploaded into /work
+
+let uploadedTimer = null;
+
+window.addEventListener("message", (event) => {
+  if (event.origin !== location.origin || event.source !== parent) return;
+  const { type, path } = event.data ?? {};
+  if (type !== "workmux:file-uploaded" || typeof path !== "string") return;
+  $("uploaded").textContent = `Uploaded into /work: ${path}. Open it with the application's own dialog.`;
+  clearTimeout(uploadedTimer);
+  uploadedTimer = setTimeout(() => ($("uploaded").textContent = ""), UPLOADED_MS);
+});
 
 showStatus();
 connectStatus();

@@ -11,6 +11,7 @@ import { fileURLToPath } from "node:url";
 
 import { WebSocketServer, createWebSocketStream } from "ws";
 
+import { SOCKET_PATHS } from "./contract.mjs";
 import { InputFilter } from "./rfb.mjs";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -136,7 +137,7 @@ export async function startWeb({ port, contract, name, log, window }) {
     ws.send(statusText(ws));
   }
 
-  const sockets = { "/vnc": vnc, "/audio": audio, "/status": status };
+  const sockets = { [SOCKET_PATHS.vnc]: vnc, [SOCKET_PATHS.audio]: audio, [SOCKET_PATHS.status]: status };
 
   server.on("upgrade", (req, socket, head) => {
     socket.on("error", () => {});

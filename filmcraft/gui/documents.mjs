@@ -11,6 +11,8 @@ import path from "node:path";
 
 import { CallToolResultSchema } from "@modelcontextprotocol/sdk/types.js";
 
+import { replaceFile } from "./files.mjs";
+
 export const QUERY_TIMEOUT_MS = 20_000;
 
 /** Value under a dotted key; undefined when a step is missing. */
@@ -27,7 +29,8 @@ function fill(template, values) {
   return template;
 }
 
-function resultJson(result) {
+/** The answer of a tool as JSON; null when it is something else. */
+export function resultJson(result) {
   const text = (result.content ?? []).map((c) => c.text ?? "").join("");
   try {
     return JSON.parse(text);
@@ -61,8 +64,8 @@ export function createDocuments({ gui, stateDir, workDir, host }) {
     const state = await inspect(backend);
     const file = path.join(stateDir, `copy-${randomUUID()}.${gui.extension}`);
     await ask(backend, "saveCopy", { path: file });
-    // In the window the application knows whether there is unsaved work. The headless engine forgets that when it takes
-    // over unsaved work from the window (see openAt), so there the content decides.
+    // In the window the application knows whether there is unsaved work. Headless the content decides: the file may have
+    // been replaced under an engine that has nothing to save.
     const saved = Boolean(state.path) && fs.existsSync(state.path) && (inWindow ? !state.dirty : sameBytes(state.path, file));
     return { ...state, file, saved, untouched: !state.path && state.revision <= gui.untouchedRevision };
   }
@@ -87,7 +90,15 @@ export function createDocuments({ gui, stateDir, workDir, host }) {
   // Puts back a file that openAt() replaced when the process died in the middle.
   function undoSwap() {
     if (!fs.existsSync(journal)) return;
-    const { target, backup, existed } = JSON.parse(fs.readFileSync(journal, "utf8"));
+    let swap;
+    try {
+      swap = JSON.parse(fs.readFileSync(journal, "utf8"));
+      if (![swap?.target, swap?.backup].every((file) => typeof file === "string")) throw new Error("no paths in it");
+    } catch (err) {
+      fs.renameSync(journal, `${journal}.broken`);
+      return log(`ignoring ${journal}, kept as swap.json.broken (${err.message}); if a file *.workmux-* is in ${workDir}, it is the original of the file it is named after`);
+    }
+    const { target, backup, existed } = swap;
     try {
       if (!existed) fs.rmSync(target, { force: true });
       else if (fs.existsSync(backup)) fs.renameSync(backup, target);
@@ -105,7 +116,7 @@ export function createDocuments({ gui, stateDir, workDir, host }) {
     const backup = `${target}.workmux-${randomUUID().slice(0, 8)}`;
     const incoming = `${backup}.new`;
     fs.copyFileSync(file, incoming);
-    fs.writeFileSync(journal, JSON.stringify({ target, backup, existed }));
+    replaceFile(journal, JSON.stringify({ target, backup, existed }));
     try {
       if (existed) fs.renameSync(target, backup);
       fs.renameSync(incoming, target);
@@ -143,6 +154,8 @@ export function createDocuments({ gui, stateDir, workDir, host }) {
         }
       }
       if (!keepsPath) await ask(backend, "openAsNew", { path: doc.file, name: doc.name });
+      // Whichever way the engine read it, it takes the document for saved.
+      if (!doc.saved || !keepsPath) await ask(backend, "markDirty");
     } catch (err) {
       const file = keepInWork(doc);
       log(`cannot reopen the project headless: ${err.message}; kept as ${file}`);

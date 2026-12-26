@@ -165,9 +165,12 @@ A plugin can have a window: a web app that people open from WorkMux to watch wha
 themselves. The manifest declares it with `"ui": { "port": 8081, "path": "/" }`:
 
 - `ui.port` serves HTTP and WebSocket on `0.0.0.0`, differs from `mcp.port`, and refuses every request without the
-  `x-workmux-ui-token` header;
+  `x-workmux-ui-token` header (WorkMux passes its value to the container in `WORKMUX_UI_TOKEN`);
 - the window runs only while somebody has it open: WorkMux calls `POST /workmux/ui/open` and `POST /workmux/ui/close`
-  on `mcp.port`. Without it the plugin works as if it had none, and the MCP sessions go on through both.
+  on `mcp.port` with the same header, and asks `GET /workmux/ui` for the state every few seconds. All three answer
+  `{ "state": "closed|opening|open|error", "error", "humanChangedAt", "files", "webSocketPaths" }`. Without the window the
+  plugin works as if it had none, and the MCP sessions go on through both;
+- `x-workmux-ui-role` says who may work (`control`) and who only watches (`view`).
 
 [`filmcraft/`](filmcraft/) is the example; [`craft-common/`](craft-common/README.md#the-window) has the shared base.
 

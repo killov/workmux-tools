@@ -2,40 +2,53 @@
 
 import { createHash, timingSafeEqual } from "node:crypto";
 
-// Documented by the manifest schema (https://app.workmux.com/schemas/workmux-plugin.v1.json, `ui`): the two POST paths
-// on mcp.port, the token header on every request to ui.port, HTTP + WebSocket on 0.0.0.0.
-export const OPEN_PATH = "/workmux/ui/open";
-export const CLOSE_PATH = "/workmux/ui/close";
-export const TOKEN_HEADER = "x-workmux-ui-token";
+// On mcp.port. All three answer 200 with the same JSON, see answer().
+export const STATE_PATH = "/workmux/ui"; // GET, every few seconds
+export const OPEN_PATH = "/workmux/ui/open"; // POST
+export const CLOSE_PATH = "/workmux/ui/close"; // POST
 
-// UNCONFIRMED: the schema does not say how a plugin learns the token, what protects open/close and how a person's role
-// arrives. Nothing here guesses a name: the values are null, and a null refuses — without a token no request to the
-// window passes, without `callHeader`/`callSecret` open and close are refused, without `roleHeader`/`fullRole`
-// everybody only watches.
-// todo: replace by the platform's real names (WOR-1215) and drop CRAFT_GUI_CONTRACT, which the tests use to fill them.
-const UNCONFIRMED = {
-  uiToken: null, // expected value of TOKEN_HEADER
-  callHeader: null, // header that proves an open/close call comes from WorkMux
-  callSecret: null, // its expected value
-  roleHeader: null, // header with the role of the person at the window
-  fullRole: null, // its value for somebody who may work in the window; any other value only watches
-};
+// WebSockets on ui.port.
+export const SOCKET_PATHS = { vnc: "/vnc", audio: "/audio", status: "/status" };
 
-const same = (a, b) => typeof a === "string" && typeof b === "string" && a !== "" && timingSafeEqual(digest(a), digest(b));
+/** Key in `_meta` of a tool result: a person changed the document. WorkMux writes the message for the agent from it. */
+export const HUMAN_CHANGED = "workmux/human-changed";
+
+const TOKEN_ENV = "WORKMUX_UI_TOKEN";
+const TOKEN_HEADER = "x-workmux-ui-token";
+const ROLE_HEADER = "x-workmux-ui-role";
+const FULL_ROLE = "control"; // may work in the window; `view` and anything else only watches
+
 const digest = (s) => createHash("sha256").update(s).digest();
+const same = (a, b) => typeof a === "string" && typeof b === "string" && b !== "" && timingSafeEqual(digest(a), digest(b));
+
+// The states WorkMux knows are closed, opening, open and error. `requested`: WorkMux has the window open; `wanted`: the
+// application should run, false after a failure until somebody opens it again.
+function outerState({ state, requested, wanted }) {
+  if (!requested) return "closed";
+  if (!wanted) return state === "failed" || state === "crashed" ? "error" : "opening";
+  return state === "open" ? "open" : "opening";
+}
 
 export function loadContract(env) {
-  const c = { ...UNCONFIRMED, ...(env.CRAFT_GUI_CONTRACT ? JSON.parse(env.CRAFT_GUI_CONTRACT) : {}) };
+  const token = env[TOKEN_ENV];
+  // No process the plugin starts may inherit it.
+  delete env[TOKEN_ENV];
+  const allows = (req) => same(req.headers[TOKEN_HEADER], token);
   return {
-    configured: Boolean(c.uiToken && c.callHeader && c.callSecret),
-    /** May this request to mcp.port open or close the window? */
-    allowsCall: (req) => Boolean(c.callHeader) && same(req.headers[c.callHeader], c.callSecret),
+    /** Does this request, to either port, come from WorkMux? Never without a token in the environment. */
+    allows,
     /** null = refuse the request to ui.port, otherwise what the person may do. */
-    visitor(req) {
-      if (!same(req.headers[TOKEN_HEADER], c.uiToken)) return null;
-      return { readOnly: !(c.roleHeader && same(req.headers[c.roleHeader], c.fullRole)) };
+    visitor: (req) => (allows(req) ? { readOnly: req.headers[ROLE_HEADER] !== FULL_ROLE } : null),
+    /** Body of the answer to the three calls on mcp.port. */
+    answer(window, { files, humanChangedAt }) {
+      const state = outerState(window);
+      return {
+        state,
+        error: state === "error" ? window.message || "The window ended." : undefined,
+        humanChangedAt,
+        files,
+        webSocketPaths: Object.values(SOCKET_PATHS),
+      };
     },
-    /** UNCONFIRMED: body of the answer to open and close; both answer at once, the switch goes on in the background. */
-    callAnswer: (status) => ({ ok: true, state: status.state }),
   };
 }

@@ -41,6 +41,7 @@
       "saveCopy": { "name": "command_run", "arguments": { "id": "file.saveCopy", "params": { "path": "{path}" } } },
       "open": { "name": "command_run", "arguments": { "id": "file.open", "params": { "path": "{path}" } } },
       "openAsNew": { "name": "command_run", "arguments": { "id": "file.newProjectFromTemplate", "params": { "template": "{path}", "name": "{name}" } } },
+      "markDirty": { "name": "command_batch", "arguments": { "steps": [{ "id": "file.newBin" }, { "id": "edit.undo" }] } },
       "jobs": { "name": "command_run", "arguments": { "id": "jobs.list" } },
       "ui": { "name": "ui_inspect", "arguments": {} },
       "dismiss": { "name": "ui_key", "arguments": { "key": "Escape" } }
@@ -49,6 +50,7 @@
     "sameDocument": ["path", "items"],
     "untouchedRevision": 1,
     "jobFinished": "finished",
+    "jobStarted": "job",
     "dialogs": [
       "dialog",
       "ui.clip_dialog",

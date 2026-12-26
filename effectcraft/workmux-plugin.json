@@ -2,7 +2,7 @@
   "$schema": "https://app.workmux.com/schemas/workmux-plugin.v1.json",
   "version": 1,
   "pluginVersion": "1.0.2",
-  "changelog": "Shared craft-common base: optional desktop window (used by FilmCraft only); no change in this plugin.",
+  "changelog": "Fix: a request without a valid path (GET //) on the MCP port no longer ends the plugin, it answers 400.",
   "slug": "effectcraft",
   "name": "EffectCraft",
   "description": "Headless motion graphics and VFX compositor in the style of After Effects (EffectCraft from ArtCraft, open source, written in Rust). Builds compositions with text, shape and solid layers, animates them with keyframes and expressions, 2.5D/3D layers, masks and track mattes, applies effects (blur, glow, color correction…), imports video, images, After Effects projects (AEP) and Lottie, runs any of its engine commands, renders PNG frames and exports H.264 MP4, ProRes MOV, WebM, GIF, PNG sequences and Lottie.",
