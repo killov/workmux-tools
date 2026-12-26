@@ -40,7 +40,7 @@
       "inspect": { "name": "project_inspect", "arguments": {} },
       "saveCopy": { "name": "command_run", "arguments": { "id": "file.saveCopy", "params": { "path": "{path}" } } },
       "open": { "name": "command_run", "arguments": { "id": "file.open", "params": { "path": "{path}" } } },
-      "openAsNew": { "name": "command_run", "arguments": { "id": "file.newProjectFromTemplate", "params": { "template": "{path}", "name": "{name}" } } },
+      "openAsNew": { "name": "command_run", "arguments": { "id": "file.newProjectFromTemplate", "params": { "template": "{path}", "name": "{name}", "force": true } } },
       "markDirty": { "name": "command_batch", "arguments": { "steps": [{ "id": "file.newBin" }, { "id": "edit.undo" }] } },
       "jobs": { "name": "command_run", "arguments": { "id": "jobs.list" } },
       "ui": { "name": "ui_inspect", "arguments": {} },
@@ -87,6 +87,84 @@
         "autoSave": { "enabled": false }
       }
     },
-    "blockedHosts": ["api.github.com", "github.com"]
+    "blockedHosts": ["api.github.com", "github.com"],
+    "web": {
+      "sha256": "1cf3072e3f3b6535fcd024d6f6ab2a16cf7776345d868037dc630de0ad0dbbb8",
+      "api": "filmcraft",
+      "commands": {
+        "inspect": [{ "id": "project.inspect" }],
+        "saveCopy": [{ "id": "file.saveCopy", "params": { "path": "{path}" } }],
+        "saveAs": [{ "id": "file.saveAs", "params": { "path": "{path}" } }],
+        "openAsNew": [{ "id": "file.newProjectFromTemplate", "params": { "template": "{path}", "name": "{name}" } }],
+        "markDirty": [{ "id": "file.newBin" }, { "id": "edit.undo" }]
+      },
+      "context": {
+        "inspect": [{ "id": "sequence.inspect" }],
+        "keys": { "sequence": "id", "playhead": "playhead", "selection": "selection" },
+        "restore": [
+          { "id": "sequence.open", "params": { "item": "{sequence}" } },
+          { "id": "playhead.set", "params": { "time": "{playhead}" } },
+          { "id": "timeline.select", "params": { "clips": "{selection}", "add": false } }
+        ]
+      },
+      "run": { "name": "command_run", "arguments": { "id": "{id}", "params": "{params}" } },
+      "export": {
+        "steps": [{ "id": "file.exportMedia", "params": { "path": "{path}" } }],
+        "extension": "mp4",
+        "progress": "progress",
+        "error": "result.error"
+      },
+      "direct": ["jobs.*"],
+      "outputs": ["render_preview", "render_frame", "file.exportMedia", "export.quick", "export.queue.start"],
+      "machine": [
+        "file.newProject",
+        "file.newProjectFromTemplate",
+        "file.openDemoProject",
+        "file.close*",
+        "file.save*",
+        "file.export*",
+        "file.revert",
+        "file.recover*",
+        "file.discardRecovery",
+        "file.autoSave*",
+        "file.listAutoSaves",
+        "file.projectManager",
+        "file.reveal",
+        "file.templates",
+        "export.*",
+        "media.createProxies",
+        "media.makeOffline",
+        "media.offlineAll",
+        "media.search",
+        "mediaBrowser.*",
+        "mediaCache.*",
+        "masks.track",
+        "sequence.render*",
+        "sequence.deleteRenderFiles*",
+        "sequence.transcribe",
+        "clip.sceneEditDetection",
+        "clip.synchronize",
+        "clip.remix*",
+        "transcript.generate",
+        "transcript.downloadModel",
+        "transcript.models",
+        "clip.extractAudio",
+        "tts.*",
+        "prefs.*",
+        "presets.*",
+        "labels.*",
+        "shortcuts.*",
+        "essentialSound.autoMatch",
+        "essentialSound.generateDucking",
+        "essentialSound.applyPreset",
+        "essentialSound.savePreset",
+        "essentialSound.deletePreset",
+        "lumetri.presets",
+        "lumetri.presetThumbnails",
+        "graphics.template.*",
+        "fonts.list"
+      ],
+      "discardCommands": ["file.open"]
+    }
   }
 }

@@ -479,8 +479,15 @@ function externalizeBlob(c) {
   return { uri: c.uri, mimeType: "text/plain", text: `${c.mimeType || "binary"} content saved to ${file}.` };
 }
 
+// Is a file named anywhere in these arguments? `to` and the like also hold other values ("front").
+function namesFile(value, key = null) {
+  if (typeof value === "string") return FILE_KEYS.has(key) || FILE_LIST_KEYS.has(key) || looksLikePath(value) || (NESTED_FILE_KEYS.has(key) && value.includes("/"));
+  if (Array.isArray(value)) return value.some((v) => namesFile(v, key));
+  return Boolean(value) && typeof value === "object" && Object.entries(value).some(([k, v]) => namesFile(v, k));
+}
+
 // The window people open from WorkMux (gui/): it swaps the engine under a session while the session goes on.
-const appWindow = createWindow({ gui: CRAFT.gui, name: APP_NAME, cli: CRAFT_CLI, workDir: WORK_DIR, idleMs: SESSION_IDLE_MS, env, host: { startBackend, resolveInWork, log } });
+const appWindow = createWindow({ gui: CRAFT.gui, name: APP_NAME, cli: CRAFT_CLI, workDir: WORK_DIR, idleMs: SESSION_IDLE_MS, env, host: { startBackend, resolveInWork, namesFile, log } });
 
 async function closeSession(id, reason) {
   const sess = sessions.get(id);

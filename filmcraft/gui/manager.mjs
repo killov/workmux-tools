@@ -5,7 +5,12 @@
 // the desktop application instead (the CLI in bridge mode), so the person and the agent work on the same document. The
 // session's `Mcp-Session-Id` stays; only the backend under it is swapped, between calls, and the document moves along.
 //
-// The host (the plugin's server.mjs) gives `startBackend()` for a headless engine, `resolveInWork()` and `log()`, and
+// With `gui.web` the window has two versions: in the browser, where the application runs in the person's page and the
+// headless engine stays (browser.mjs), and the cloud version described above (desktop.mjs). The person at the page
+// switches between them; the document moves along.
+//
+// The host (the plugin's server.mjs) gives `startBackend()` for a headless engine, `resolveInWork()`, `namesFile()` (does
+// a call name a file in its arguments?) and `log()`, and
 // calls adopt() for every new session, handleHttp() for the contract's calls and touch() before it looks for idle sessions.
 // What differs per application comes from the `gui` key of craft.json (or from gui.json), see craft-common/README.md.
 
@@ -32,14 +37,17 @@ const textResult = (text) => ({ content: [{ type: "text", text }], isError: true
 
 export function createWindow({ gui, name, cli, workDir, idleMs, env, host }) {
   const { log } = host;
-  const contract = loadContract(env);
+  const contract = loadContract(env, { web: Boolean(gui.web) });
   const stateDir = env.CRAFT_GUI_DIR || path.join(os.homedir(), ".craft-window");
-  const { ask, inspect, capture, discard, startWith, undoSwap, headlessWith, keepInWork } = createDocuments({ gui, stateDir, workDir, host });
+  const documents = createDocuments({ gui, stateDir, workDir, host });
+  const { ask, inspect, capture, discard, startWith, undoSwap, headlessWith, keepInWork } = documents;
   const files = createFiles({ workDir, log });
   const sessions = new Set(); // sessions adopted from the host, each with `link` = { backend, active, gate, … }
   let requested = false; // WorkMux has the window open
   let wanted = false; // should the application run? Not after a crash, until somebody starts it again
-  let win = null; // the open window: { desktop, backend, sess, last, … }
+  let win = null; // the open window: { desktop, backend, sess, last, … }, in the browser { browser, backend, sess, … }
+  let chosen = gui.web ? "browser" : "cloud"; // the version the person wants
+  let orphan = null; // engine with the project of a window without a session, between its two versions
   let web = null;
   let looping = false;
   let again = false; // something changed since the loop last looked
@@ -52,12 +60,12 @@ export function createWindow({ gui, name, cli, workDir, idleMs, env, host }) {
     web?.statusChanged();
   }
 
-  async function startBridge(desktop) {
+  async function startBridge({ port, token, env: appEnv }) {
     const transport = new StdioClientTransport({
       command: cli,
-      args: ["mcp", ...gui.bridge.args.map((a) => a.replace("{port}", desktop.port))],
+      args: ["mcp", ...gui.bridge.args.map((a) => a.replace("{port}", port))],
       cwd: workDir,
-      env: { ...desktop.env, [gui.bridge.tokenEnv]: desktop.token },
+      env: { ...appEnv, [gui.bridge.tokenEnv]: token },
       stderr: "pipe",
     });
     transport.stderr?.on("data", (d) => process.stderr.write(`[window bridge] ${d}`));
@@ -85,8 +93,9 @@ export function createWindow({ gui, name, cli, workDir, idleMs, env, host }) {
   }
 
   // Waits for a moment without a running call or export and holds new calls from then on. Calls are not held while
-  // waiting, the agent may need them (jobs.list). Null when `go()` stops holding meanwhile.
-  async function quiet(link, go) {
+  // waiting, the agent may need them (jobs.list). Null when `go()` stops holding meanwhile. Without `exports` only calls
+  // count: the engine stays and goes on with its jobs.
+  async function quiet(link, go, { exports = true } = {}) {
     let told = false;
     const done = (release) => {
       if (told) setStatus(status.state);
@@ -96,6 +105,7 @@ export function createWindow({ gui, name, cli, workDir, idleMs, env, host }) {
       if (!go()) return done(null);
       if (!link.active) {
         const release = closeGate(link);
+        if (!exports) return done(release);
         const jobs = await ask(link.backend, "jobs").catch((err) => {
           done(release)();
           throw err;
@@ -127,7 +137,7 @@ export function createWindow({ gui, name, cli, workDir, idleMs, env, host }) {
 
   /** Replaces `sess.backend` by one whose engine the window can swap; everything else in the host stays the same. */
   function adopt(sess) {
-    const link = { active: 0, gate: null, lastCall: Date.now(), notes: [], humanChanged: false, personUnsaved: false, seen: undefined, client: null };
+    const link = { active: 0, gate: null, lastCall: Date.now(), notes: [], humanChanged: false, personUnsaved: false, draft: null, seen: undefined, client: null };
     sess.link = link;
     use(sess, sess.backend);
     const forward = async (run) => {
@@ -182,7 +192,8 @@ export function createWindow({ gui, name, cli, workDir, idleMs, env, host }) {
   async function call(sess, client, [request, schema, options]) {
     const { link } = sess;
     const start = Date.now();
-    const result = win && link.backend === win.backend ? await callInWindow(win, link, client, request, schema, options) : await client.request(request, schema, options);
+    const inWindow = win?.desktop && link.backend === win.backend;
+    const result = inWindow ? await callInWindow(win, link, client, request, schema, options) : await client.request(request, schema, options);
     if (link.personUnsaved && link.backend !== win?.backend) {
       const state = await inspect(link.backend).catch(() => null);
       if (state?.dirty === false) {
@@ -211,21 +222,34 @@ export function createWindow({ gui, name, cli, workDir, idleMs, env, host }) {
   }
 
   // What keeps the agent out of the window right now; null = nothing.
-  async function openDialog(w) {
-    if (w.desktop.fileDialogs().length) return "a file dialog";
-    const ui = await ask(w.backend, "ui");
+  const openDialog = async (w) => (w.desktop.fileDialogs().length ? "a file dialog" : appDialog(w.backend));
+
+  async function appDialog(backend) {
+    const ui = await ask(backend, "ui");
     const found = gui.dialogs.find((keys) => at(ui, keys) != null);
     return found ? (at(ui, `${found}.command`) ?? found.split(".").at(-1)) : null;
   }
 
   // Commands that replace the open project without asking, wherever they are in the arguments (also in a batch).
-  const discards = (args) =>
-    args && typeof args === "object" && Object.values(args).some((v) => (typeof v === "string" ? gui.discardCommands.includes(v) : discards(v)));
+  const discards = (args, commands = gui.discardCommands) =>
+    args && typeof args === "object" && Object.values(args).some((v) => (typeof v === "string" ? commands.includes(v) : discards(v, commands)));
+
+  const dialogText = (dialog) => `A person has a dialog open in the ${name} window (${dialog}). Nothing was done. Ask them to finish or cancel it, then repeat the call.`;
+  const discardText = `The project in the ${name} window has unsaved work of a person, and this command would discard it. Nothing was done. Save the project first, then repeat the call.`;
+
+  // Commands that would discard unsaved work ask in the window instead of failing: {"dialog": ...}, also in a batch.
+  // The dialog is cancelled and the agent gets this answer; null = the command opened none.
+  async function cancelledDialog(backend, result, dialogOpen = () => appDialog(backend), closeOthers = () => {}) {
+    if (!result.content?.some((c) => c.text?.includes(`"${gui.dialogResult}"`)) || !(await dialogOpen())) return null;
+    closeOthers();
+    await ask(backend, "dismiss");
+    return textResult(`${name} opened a dialog in the window instead of running the command; it was cancelled. Pass every parameter the command needs, and save the project first when the command closes it. Answer of the command: ${result.content.map((c) => c.text ?? "").join(" ").slice(0, 2_000)}`);
+  }
 
   // Why this call must not reach the window now; null = it may.
   async function refusal(w, link, args) {
     const dialog = await openDialog(w);
-    if (dialog) return `A person has a dialog open in the ${name} window (${dialog}). Nothing was done. Ask them to finish or cancel it, then repeat the call.`;
+    if (dialog) return dialogText(dialog);
     const state = await inspect(w.backend);
     // With parallel calls a new version can be the agent's own.
     if (link.active === 1 && link.seen !== undefined && version(state) !== link.seen) {
@@ -236,7 +260,7 @@ export function createWindow({ gui, name, cli, workDir, idleMs, env, host }) {
     // Saved work of a person is no longer theirs to lose; what comes next may be the agent's.
     if (!state.dirty) w.personTouched = false;
     w.personUnsaved = w.personTouched;
-    if (w.personUnsaved && discards(args)) return `The project in the ${name} window has unsaved work of a person, and this command would discard it. Nothing was done. Save the project first, then repeat the call.`;
+    if (w.personUnsaved && discards(args)) return discardText;
     return null;
   }
 
@@ -249,12 +273,8 @@ export function createWindow({ gui, name, cli, workDir, idleMs, env, host }) {
       });
       if (refused) return textResult(refused);
       const result = await client.request(request, schema, options);
-      // Commands that would discard unsaved work ask in the window instead of failing: {"dialog": ...}, also in a batch.
-      if (result.content?.some((c) => c.text?.includes(`"${gui.dialogResult}"`)) && (await openDialog(w))) {
-        w.desktop.closeFileDialogs();
-        await ask(w.backend, "dismiss");
-        return textResult(`${name} opened a dialog in the window instead of running the command; it was cancelled. Pass every parameter the command needs, and save the project first when the command closes it. Answer of the command: ${result.content.map((c) => c.text ?? "").join(" ").slice(0, 2_000)}`);
-      }
+      const cancelled = await cancelledDialog(w.backend, result, () => openDialog(w), () => w.desktop.closeFileDialogs());
+      if (cancelled) return cancelled;
       const after = await inspect(w.backend).catch(() => null);
       if (after) link.seen = version(after);
       if (after?.dirty === false) {
@@ -320,7 +340,7 @@ export function createWindow({ gui, name, cli, workDir, idleMs, env, host }) {
   }
 
   function personInput() {
-    if (!win) return;
+    if (!win?.desktop) return;
     win.lastInput = Date.now();
     files.personInput();
     scheduleCopy(win);
@@ -356,6 +376,7 @@ export function createWindow({ gui, name, cli, workDir, idleMs, env, host }) {
     if (win?.dead) await afterCrash(win);
     else if (wanted && !win) await openWindow(latest());
     else if (!wanted && win) await closeWindow();
+    else if (win && win.version !== chosen) await switchVersion();
     else if (win?.moveTo) await moveWindow();
     // Closing the page takes a moment too; an open that arrives meanwhile is seen in the next round.
     else if (!requested && !win && (web || status.state !== "closed")) await closeWeb();
@@ -373,12 +394,13 @@ export function createWindow({ gui, name, cli, workDir, idleMs, env, host }) {
     setStatus("opening");
     if (!web) {
       const { startWeb } = await import("./web.mjs");
-      web = await startWeb({ port: Number(env.CRAFT_GUI_PORT || gui.port), contract, name, log, window: api });
+      web = await startWeb({ port: Number(env.CRAFT_GUI_PORT || gui.port), contract, name, log, window: api, appDir: gui.web && (env.CRAFT_WEB_DIR || "/usr/share/craft-web") });
     }
     fs.mkdirSync(stateDir, { recursive: true, mode: 0o700 });
     undoSwap();
+    if (chosen === "browser") return openBrowser(sess);
     const desktop = new Desktop({ gui, stateDir, workDir, log });
-    const w = { desktop, backend: null, sess, last: null, lastInput: 0, lastViewer: Date.now(), personTouched: false, personUnsaved: false, dead: false, closing: false, captured: false, endedBy: "" };
+    const w = { version: "cloud", desktop, backend: null, sess, last: null, lastInput: 0, lastViewer: Date.now(), personTouched: false, personUnsaved: false, dead: false, closing: false, captured: false, endedBy: "" };
     let release = null;
     let doc = null;
     try {
@@ -386,7 +408,8 @@ export function createWindow({ gui, name, cli, workDir, idleMs, env, host }) {
         release = await quiet(sess.link, () => wanted && !stopped && sessions.has(sess));
         if (!release) return; // closed again, or the session ended: the loop decides anew
         doc = await capture(sess.link.backend, false);
-      } else doc = { path: null, name: "", revision: 0, file: null, untouched: true, saved: false, dirty: false };
+      } else if (orphan) doc = await capture(orphan, false);
+      else doc = { path: null, name: "", revision: 0, file: null, untouched: true, saved: false, dirty: false };
       await desktop.start(startWith(doc));
       w.backend = await startBridge(desktop);
       const shown = await opened(w.backend, doc);
@@ -396,6 +419,11 @@ export function createWindow({ gui, name, cli, workDir, idleMs, env, host }) {
       win = w;
       if (sess && sessions.has(sess)) await take(sess, w, shown);
       else w.sess = null;
+      if (orphan) {
+        w.personTouched = !doc.untouched && !doc.saved;
+        await retire(orphan);
+        orphan = null;
+      }
       if (!w.dead) setStatus("open");
     } catch (err) {
       // The headless engine still has the project: the agent goes on, the person sees why there is no window. An open
@@ -412,6 +440,107 @@ export function createWindow({ gui, name, cli, workDir, idleMs, env, host }) {
     } finally {
       release?.();
     }
+  }
+
+  // The version in the browser: the headless engine of the session stays, the page only comes in front of it.
+  async function openBrowser(sess) {
+    let release = null;
+    let machine = null;
+    try {
+      if (sess) {
+        release = await quiet(sess.link, () => wanted && !stopped && sessions.has(sess), { exports: false });
+        if (!release) return; // closed again, or the session ended: the loop decides anew
+      }
+      machine = sess?.link.backend ?? orphan ?? (await host.startBackend());
+      const { startBrowser } = await import("./browser.mjs");
+      const w = { version: "browser", browser: null, backend: null, sess, lastInput: 0, lastViewer: Date.now() };
+      w.browser = await startBrowser({
+        gui, name, workDir, host, documents, files, machine,
+        draft: sess?.link.draft ?? null,
+        personUnsaved: Boolean(sess?.link.personUnsaved),
+        session: () => w.sess?.link,
+        onInput: () => (w.lastInput = Date.now()),
+        ui: { startBridge: (control) => startBridge({ ...control, env: { PATH: process.env.PATH, LANG: "C.UTF-8", HOME: os.homedir() } }), openDialog: appDialog, discards, dialogText, discardText, cancelledDialog, retire },
+      });
+      w.backend = w.browser.backend;
+      orphan = null;
+      win = w;
+      if (sess) use(sess, w.backend);
+      setStatus("open");
+    } catch (err) {
+      if (sess && !sessions.has(sess)) return; // the loop opens it with another session, or empty
+      wanted = false;
+      if (machine && !sess && machine !== orphan) await retire(machine);
+      log("cannot open the window:", err);
+      setStatus("failed", err.message);
+    } finally {
+      release?.();
+    }
+  }
+
+  // Ends the version in the browser. Its engine goes on under the session; without one it is returned.
+  async function leaveBrowser(w) {
+    const { machine, notes, draft, unsaved, personUnsaved } = await w.browser.release();
+    win = null;
+    const { sess } = w;
+    if (!machine) {
+      // It could not be started again: the session ends as with an engine that ends by itself.
+      sess?.link.client.onclose?.();
+      return null;
+    }
+    if (!sess || !sessions.has(sess)) return { machine, unsaved: unsaved && !(draft && personUnsaved) };
+    use(sess, machine);
+    sess.link.notes.push(...notes);
+    Object.assign(sess.link, { personUnsaved, draft });
+    return null;
+  }
+
+  // Work without a session and without a file stays in /work.
+  async function endOrphan({ machine, unsaved }) {
+    if (unsaved) {
+      const doc = await capture(machine, false);
+      log(`the window had unsaved work and no session, kept as ${keepInWork(doc)}`);
+      discard(doc);
+    }
+    await retire(machine);
+  }
+
+  // Waits for the exports too when the engine under the window ends with it.
+  const quietWindow = (w, go, options) => quiet(w.sess?.link ?? { active: 0, gate: null, backend: w.backend }, go, options);
+
+  async function closeBrowser(w) {
+    setStatus("closing");
+    const release = await quietWindow(w, () => !wanted && !stopped, { exports: !w.sess });
+    if (!release) return wanted && setStatus("open");
+    try {
+      const left = await leaveBrowser(w);
+      if (left) await endOrphan(left);
+    } finally {
+      release();
+    }
+  }
+
+  // The person chose the other version: this one ends, and the other one opens with the same project.
+  async function switchVersion() {
+    const w = win;
+    const { sess } = w;
+    const release = await quietWindow(w, () => !w.dead && wanted && !stopped && w.sess === sess && w.version !== chosen);
+    if (!release) return;
+    try {
+      setStatus("opening", "Switching to the other version.");
+      if (w.browser) orphan = (await leaveBrowser(w))?.machine ?? null;
+      else {
+        w.closing = true;
+        const doc = await capture(w.backend, true);
+        await leaveWith(w, doc, { keep: true });
+      }
+    } catch (err) {
+      if (w.browser) throw err;
+      return lost(w, `the window does not answer: ${err.message}`);
+    } finally {
+      release();
+    }
+    if (!win) await openWindow(sess && sessions.has(sess) ? sess : orphan ? null : latest());
   }
 
   // Waits until the application shows `doc`: its control port answers before the start or a long project is done.
@@ -443,6 +572,7 @@ export function createWindow({ gui, name, cli, workDir, idleMs, env, host }) {
 
   async function closeWindow() {
     const w = win;
+    if (w.browser) return closeBrowser(w);
     setStatus("closing");
     const release = w.sess ? await quiet(w.sess.link, () => !w.dead && !wanted && !stopped && w.sess).catch(() => null) : () => {};
     if (!release) {
@@ -470,8 +600,9 @@ export function createWindow({ gui, name, cli, workDir, idleMs, env, host }) {
     }
   }
 
-  // Ends the window with `doc`, just captured from it, as the state everything goes on from.
-  async function leaveWith(w, doc) {
+  // Ends the window with `doc`, just captured from it, as the state everything goes on from. With `keep` the project of a
+  // window without a session goes on as `orphan`.
+  async function leaveWith(w, doc, { keep = false } = {}) {
     const { sess } = w;
     if (sess && version(doc) !== sess.link.seen) sess.link.humanChanged = w.personTouched = true;
     if (w.dead) {
@@ -482,7 +613,8 @@ export function createWindow({ gui, name, cli, workDir, idleMs, env, host }) {
     }
     w.captured = true;
     try {
-      await handOver(w, doc);
+      if (keep && !w.sess) orphan = (await headlessWith(doc)).backend;
+      else await handOver(w, doc);
     } catch (err) {
       w.captured = false;
       if (w.endedBy) lost(w, w.endedBy);
@@ -573,8 +705,8 @@ export function createWindow({ gui, name, cli, workDir, idleMs, env, host }) {
         w.moveTo = sess;
         return true;
       }
-      const shown = await inspect(w.backend);
-      if (shown.revision > gui.untouchedRevision) sess.link.notes.push(`A person has the ${name} window open and this session works in it: the project there is open, inspect it first.`);
+      const shown = w.browser ? w.browser.state() : await inspect(w.backend);
+      if (w.browser ? !shown.untouched : shown.revision > gui.untouchedRevision) sess.link.notes.push(`A person has the ${name} window open and this session works in it: the project there is open, inspect it first.`);
       await take(sess, w, shown);
       return true;
     } catch (err) {
@@ -589,7 +721,7 @@ export function createWindow({ gui, name, cli, workDir, idleMs, env, host }) {
   }
 
   // A person is at work in the window, or left unsaved work in it.
-  const holdsPerson = async (w) => Date.now() - w.lastInput < PERSON_ACTIVE_MS || (w.personTouched && Boolean((await inspect(w.backend)).dirty));
+  const holdsPerson = async (w) => Date.now() - w.lastInput < PERSON_ACTIVE_MS || (w.browser ? w.browser.hasPersonWork() : w.personTouched && Boolean((await inspect(w.backend)).dirty));
 
   // The window shows the session that worked last, but never leaves a session in the middle of its work or a person
   // who works in it.
@@ -611,6 +743,7 @@ export function createWindow({ gui, name, cli, workDir, idleMs, env, host }) {
     win.moveTo = null;
     const w = win;
     let release = () => {};
+    if (w.browser) return moveBrowser(w, target);
     try {
       if (w.sess) release = await quiet(w.sess.link, () => !w.dead && wanted);
     } catch (err) {
@@ -628,6 +761,19 @@ export function createWindow({ gui, name, cli, workDir, idleMs, env, host }) {
     }
     // A close or a crash that came meanwhile is the loop's to handle.
     if (wanted && !win) await openWindow(sessions.has(target) ? target : latest());
+  }
+
+  async function moveBrowser(w, target) {
+    const release = await quietWindow(w, () => wanted && !stopped, { exports: !w.sess });
+    if (!release) return;
+    setStatus("opening", "Switching to the project the agent works on now.");
+    try {
+      const left = await leaveBrowser(w);
+      if (left) await endOrphan(left);
+    } finally {
+      release();
+    }
+    if (wanted) await openWindow(sessions.has(target) ? target : latest());
   }
 
   // -------------------------------------------------------------------------------------------
@@ -661,10 +807,12 @@ export function createWindow({ gui, name, cli, workDir, idleMs, env, host }) {
 
   const api = {
     adopt,
-    status: () => status,
+    status: () => ({ ...status, version: win?.version ?? chosen, versions: gui.web ? ["browser", "cloud"] : ["cloud"] }),
     /** Path of the VNC socket while there is something to show. */
-    vncSocket: () => (win && !win.closing && !win.dead ? win.desktop.vncSocket : null),
-    record: () => (win && !win.dead ? win.desktop.record() : null),
+    vncSocket: () => (win?.desktop && !win.closing && !win.dead ? win.desktop.vncSocket : null),
+    record: () => (win?.desktop && !win.dead ? win.desktop.record() : null),
+    /** The version in the browser while it is open. */
+    browser: () => win?.browser ?? null,
     personInput,
     /** Keeps the window's session from looking idle to the host. */
     touch() {
@@ -679,6 +827,13 @@ export function createWindow({ gui, name, cli, workDir, idleMs, env, host }) {
       wanted = requested;
       run();
       return status;
+    },
+    /** The other version of the window, or the same one again after a failure. */
+    choose(version) {
+      if (!gui.web || !["browser", "cloud"].includes(version)) return;
+      chosen = version;
+      web?.statusChanged();
+      api.start();
     },
     close() {
       requested = wanted = false;
@@ -705,7 +860,7 @@ export function createWindow({ gui, name, cli, workDir, idleMs, env, host }) {
       if (w) {
         clearTimeout(w.copyTimer);
         clearTimeout(w.moveTimer);
-        await Promise.all([retire(w.backend), w.desktop.stop()]);
+        await (w.browser ? w.browser.kill() : Promise.all([retire(w.backend), w.desktop.stop()]));
       }
       await web?.close();
     },

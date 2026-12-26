@@ -10,15 +10,15 @@ import path from "node:path";
 
 import { CallToolResultSchema } from "@modelcontextprotocol/sdk/types.js";
 
-import { replaceFile } from "./files.mjs";
+import { freeFile, replaceFile } from "./files.mjs";
 
 export const QUERY_TIMEOUT_MS = 20_000;
 
 /** Value under a dotted key; undefined when a step is missing. */
 export const at = (object, keys) => keys.split(".").reduce((o, k) => o?.[k], object);
 
-// Puts `values` for the strings "{key}" in `template`.
-function fill(template, values) {
+/** Puts `values` for the strings "{key}" in `template`. */
+export function fill(template, values) {
   if (typeof template === "string") {
     const whole = template.match(/^\{(\w+)\}$/);
     return whole && whole[1] in values ? values[whole[1]] : template;
@@ -38,15 +38,18 @@ export function resultJson(result) {
   }
 }
 
-const sameBytes = (a, b) => fs.existsSync(a) && fs.readFileSync(a).equals(fs.readFileSync(b));
+export const sameBytes = (a, b) => fs.existsSync(a) && fs.readFileSync(a).equals(fs.readFileSync(b));
 
 export function createDocuments({ gui, stateDir, workDir, host }) {
   const { log } = host;
   const journal = path.join(stateDir, "swap.json");
 
   // One of `gui.calls` as JSON; an error answer of the engine throws.
-  async function ask(backend, call, values = {}) {
-    const result = await backend.client.request({ method: "tools/call", params: fill(gui.calls[call], values) }, CallToolResultSchema, { timeout: QUERY_TIMEOUT_MS });
+  const ask = (backend, call, values = {}) => callTool(backend, call, fill(gui.calls[call], values));
+
+  // The tool call `params` ({name, arguments}) as JSON, called `call` in errors.
+  async function callTool(backend, call, params) {
+    const result = await backend.client.request({ method: "tools/call", params }, CallToolResultSchema, { timeout: QUERY_TIMEOUT_MS });
     if (result.isError) throw new Error(`${call}: ${(result.content ?? []).map((c) => c.text ?? "").join(" ")}`);
     const json = resultJson(result);
     const dialog = json && at(json, gui.dialogResult);
@@ -134,27 +137,34 @@ export function createDocuments({ gui, stateDir, workDir, host }) {
     }
   };
 
+  // Opens `doc` in the headless engine `backend`; returns what the agent has to know about it.
+  async function openIn(backend, doc) {
+    const notes = [];
+    if (doc.untouched) return notes;
+    let keepsPath = Boolean(doc.path) && inWork(doc.path);
+    if (doc.path && !keepsPath) notes.push(`The project was saved to ${doc.path} in the window, outside ${workDir}; it is open without a path now, save it into ${workDir}.`);
+    if (keepsPath) {
+      try {
+        if (doc.saved) await ask(backend, "open", { path: doc.path });
+        else await openAt(backend, doc.path, doc.file);
+      } catch (err) {
+        log(`cannot reopen ${doc.path}: ${err.message}`);
+        notes.push(`The project could not be reopened as ${doc.path}; it is open without a path now, save it again.`);
+        keepsPath = false;
+      }
+    }
+    if (!keepsPath) await ask(backend, "openAsNew", { path: doc.file, name: doc.name });
+    // Whichever way the engine read it, it takes the document for saved.
+    if (!doc.saved || !keepsPath) await ask(backend, "markDirty");
+    return notes;
+  }
+
   // A headless engine with `doc` open, and what the agent has to know about the move.
   async function headlessWith(doc) {
     const notes = [];
     const backend = await host.startBackend();
-    if (doc.untouched) return { backend, notes };
     try {
-      let keepsPath = Boolean(doc.path) && inWork(doc.path);
-      if (doc.path && !keepsPath) notes.push(`The project was saved to ${doc.path} in the window, outside ${workDir}; it is open without a path now, save it into ${workDir}.`);
-      if (keepsPath) {
-        try {
-          if (doc.saved) await ask(backend, "open", { path: doc.path });
-          else await openAt(backend, doc.path, doc.file);
-        } catch (err) {
-          log(`cannot reopen ${doc.path}: ${err.message}`);
-          notes.push(`The project could not be reopened as ${doc.path}; it is open without a path now, save it again.`);
-          keepsPath = false;
-        }
-      }
-      if (!keepsPath) await ask(backend, "openAsNew", { path: doc.file, name: doc.name });
-      // Whichever way the engine read it, it takes the document for saved.
-      if (!doc.saved || !keepsPath) await ask(backend, "markDirty");
+      notes.push(...(await openIn(backend, doc)));
     } catch (err) {
       const file = keepInWork(doc);
       log(`cannot reopen the project headless: ${err.message}; kept as ${file}`);
@@ -163,13 +173,15 @@ export function createDocuments({ gui, stateDir, workDir, host }) {
     return { backend, notes };
   }
 
+  /** The name of `doc` as a file name, without an extension. */
+  const baseName = (doc) => (doc.name || "project").replace(/[^\p{L}\p{N} ._-]/gu, "_").slice(0, 80);
+
   // Work with no session to take it becomes a file the person and the bot can see.
   function keepInWork(doc) {
-    const base = (doc.name || "project").replace(/[^\p{L}\p{N} ._-]/gu, "_").slice(0, 80);
-    const file = path.join(workDir, `${base}-window-${new Date().toISOString().slice(0, 19).replace(/[-:]/g, "").replace("T", "-")}.${gui.extension}`);
+    const file = freeFile(path.join(workDir, `${baseName(doc)}-window-${new Date().toISOString().slice(0, 19).replace(/[-:]/g, "").replace("T", "-")}.${gui.extension}`));
     fs.copyFileSync(doc.file, file);
     return file;
   }
 
-  return { ask, inspect, capture, discard, startWith, undoSwap, headlessWith, keepInWork };
+  return { ask, callTool, inspect, capture, discard, startWith, undoSwap, openIn, headlessWith, baseName, keepInWork };
 }

@@ -1,0 +1,39 @@
+// The control port of an application that runs in a browser: `<app>-cli mcp` in bridge mode connects here as it would to
+// the desktop application, and every request goes on to the page (browser.mjs).
+//
+// One JSON object per line: {id, token, method, params} -> {id, ok, result | error}. The CLI sends a request again when the
+// connection fails or no answer comes within 90 s, so a connection is never closed under a request and `handle` has to
+// answer earlier than that, also when the page is gone.
+
+import { randomBytes } from "node:crypto";
+import net from "node:net";
+import { createInterface } from "node:readline";
+
+/** `handle(method, params)` resolves with {ok, result} or {ok: false, error} and never rejects. */
+export async function startControl(handle) {
+  const token = randomBytes(32).toString("hex");
+  const sockets = new Set();
+  const server = net.createServer((socket) => {
+    sockets.add(socket);
+    socket.on("close", () => sockets.delete(socket)).on("error", () => {});
+    createInterface({ input: socket }).on("line", async (line) => {
+      let request;
+      try {
+        request = JSON.parse(line);
+      } catch {
+        return socket.destroy(); // not the CLI
+      }
+      const answer = request.token === token ? await handle(request.method, request.params ?? {}) : { ok: false, error: "bad token" };
+      if (socket.writable) socket.write(`${JSON.stringify({ id: request.id, ...answer })}\n`);
+    });
+  });
+  await new Promise((resolve, reject) => server.once("error", reject).listen(0, "127.0.0.1", resolve));
+  return {
+    port: server.address().port,
+    token,
+    close() {
+      server.close();
+      for (const socket of sockets) socket.destroy();
+    },
+  };
+}

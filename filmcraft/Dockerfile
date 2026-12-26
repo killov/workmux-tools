@@ -29,6 +29,22 @@ RUN set -eux; \
     "/out/usr/bin/${APP}-cli" --version
 COPY meminfo.c /tmp/
 RUN mkdir -p /out/usr/lib && gcc -O2 -Wall -shared -fPIC -o /out/usr/lib/craft-meminfo.so /tmp/meminfo.c -ldl
+# The app compiled for the browser: static files, the same for every architecture. SHA256 of <app>-web-<version>.zip.
+ARG WEB_SHA256=1cf3072e3f3b6535fcd024d6f6ab2a16cf7776345d868037dc630de0ad0dbbb8
+RUN set -eux; \
+    apt-get install -y --no-install-recommends unzip; \
+    curl -fsSL -o /tmp/web.zip \
+      "https://github.com/${REPO}/releases/download/v${VERSION}/${APP}-web-${VERSION}.zip"; \
+    echo "${WEB_SHA256}  /tmp/web.zip" | sha256sum -c -; \
+    unzip -q /tmp/web.zip -d /tmp/web; \
+    mkdir -p /out/usr/share/craft-web "/out/usr/share/doc/${APP}-web"; \
+    cd "/tmp/web/${APP}-web-${VERSION}"; \
+    mv LICENSE* NOTICE "/out/usr/share/doc/${APP}-web/"; \
+    rm -f README.md HOSTING.md _headers .htaccess; \
+    # Only the compressed files stay, the window sends them as they are.
+    find . -type f \( -name '*.wasm' -o -name '*.js' \) -exec gzip -9 {} +; \
+    cp -r . /out/usr/share/craft-web/; \
+    chmod -R a+rX /out/usr/share/craft-web "/out/usr/share/doc/${APP}-web"
 
 # --- Stage 2: runtime ---------------------------------------------------------------------------
 FROM node:22-bookworm-slim

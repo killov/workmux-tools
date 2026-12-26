@@ -138,6 +138,9 @@ With a `gui` key in `craft.json` people can open the desktop application of the 
 manifest) and work on the document the agent has open. Without an open window nothing changes: no X server, no desktop
 app, the same headless child per session.
 
+An application that also has a web version can run in the person's browser instead of being streamed: `gui.web` adds that
+version next to the streamed one ("Cloud") and makes it the default, see [In the browser](#in-the-browser).
+
 ### How it works
 
 | File in `gui/` | What it does |
@@ -147,7 +150,8 @@ app, the same headless child per session.
 | `documents.mjs` | copies the document from one engine to the other under its own path |
 | `files.mjs` | the list of files in `/work` for WorkMux and which of them a person changed |
 | `desktop.mjs` | the processes: Xvnc, openbox, PulseAudio, the application, a proxy that blocks its update check |
-| `web.mjs`, `rfb.mjs`, `web/` | HTTP and WebSockets on `ui.port`, the input filter for viewers, the page (noVNC) |
+| `web.mjs`, `rfb.mjs`, `web/` | HTTP and WebSockets on `ui.port`, the input filter for viewers, the page (`window.js`, and `cloud.js` with noVNC) |
+| `browser.mjs`, `control.mjs`, `web/browser.js`, `web/frame.js` | only with `gui.web`: the project between the page and the machine, the control port for the CLI, the page around the application and the script inside its frame |
 | `install.sh`, `conf/` | Debian packages and configuration for the image |
 
 - **Open.** The manager waits until no call and no job runs, copies the document, starts the application with it, starts
@@ -202,6 +206,8 @@ All three answer 200 with
 }
 ```
 
+With `gui.web` the list also has `/page`.
+
 `files` has at most 200 entries and 200 kB: those a person changed first, then the newest. Hidden files and symlinks are
 left out. WorkMux shows the page only in the state `open`.
 
@@ -223,6 +229,62 @@ curl -H 'x-workmux-ui-token: test' http://localhost:8080/workmux/ui
 The page at port 8081 then needs a proxy that adds `x-workmux-ui-token: test` and `x-workmux-ui-role: control` to every
 request and WebSocket.
 
+### In the browser
+
+The application runs in a frame of the page (`/app/`, static files of the release). The project, its files, exports and
+the agent's session stay on the machine. Neither Xvnc nor the desktop application runs.
+
+- **Two engines.** The session's headless engine stays warm (`machine`); the page of the person who controls the window
+  (`driver`) edits. Between them is the *committed* state: the last project the server has, with a version number. What
+  the project file does not hold (open sequence, playhead, selection) travels next to it as the `context`.
+- **Where a call runs.** The CLI of the session runs in bridge mode against `control.mjs` as in the Cloud version. A
+  command in `direct` asks the machine about its jobs; one in `outputs` only writes files there; one in `machine`, and
+  every call that names a file (`namesFile` of `server.mjs`), may change the project there and the page loads the result;
+  everything else runs in the page. A batch with one step for the machine runs there whole.
+- **Every call happens once.** A call is done when the page's state after it is committed. A page that closes, is hidden,
+  stops drawing for 6 s or does not answer in 25 s loses its *lease*: nothing it did in the call is taken over, the
+  machine opens the committed state and runs the call. The agent gets a normal result.
+- **A page that returns** goes on when nothing changed, loads the current state when it did, and brings the person's
+  changes made meanwhile. When both sides changed the project, the person's is kept as
+  `/work/<name>-window-<time>.<extension>` and both are told.
+- **Work of the person** is written into the project's file as it comes (copy and rename); without a file into one draft
+  in `/work`, removed when the project gets a file. The agent's work is saved by its commands only. An export running on
+  the machine does not hold it back; an export asked for meanwhile starts after it, with the project as it is then.
+- **Media** are read piece by piece from `media/<id>?offset=…&length=…`. An id exists only for files in `/work` that the
+  project names. Files from the person's device go to `/work` first.
+- **Roles.** The server takes changes only from the driving page, and only a page with the role `control` can drive.
+- **Switching** to the other version uses the same steps as opening and closing; an open dialog or a running export is
+  waited for.
+
+Messages on the WebSocket `/page`, JSON with a `type` (an upload's parts are binary: 4 bytes with the number of the upload,
+then the data):
+
+| From the server | |
+| --- | --- |
+| `welcome` | `api`, `commands`, `context`, `state`, `extension` from `gui` |
+| `role` | `driver`, `taken` (another page drives), `readOnly` |
+| `project` | `path`, `name`, `dirty`, `draft`, `problem` to show |
+| `load` | `lease`, `doc`, `state`, `context`, `media`: open this state |
+| `resume` | `lease`, `context`: the page has the current state, go on |
+| `request` | `id`, `method`, `params`: a step of the agent |
+| `snapshot` | `id`, `hold`: send the state; `hold` covers the application until `free` |
+| `ack`, `adopt` | the change `seq` is committed; the project has the file `path` now |
+| `lost`, `free`, `note`, `export`, `uploaded` | the lease ended; the machine is done; a text to show; progress of an export; progress of an upload |
+
+| From the page | |
+| --- | --- |
+| `hello` | the application runs, or the page is back; with the last `lease` and what changed since |
+| `alive` | every 2 s, only while the browser draws; `input`: the person did something |
+| `away` | the page is hidden or ends |
+| `loaded`, `answer`, `snapshot` | answers to `load`, `request` and `snapshot` |
+| `changed` | `lease`, `seq`, `state`, `context`, `doc`, `person`: the person changed the project |
+| `reload` | the person changed something in a page that does not drive |
+| `take`, `export`, `upload`, `open` | the buttons |
+
+What the page needs from whoever embeds it: a proxy that passes `/page` and the other WebSockets, the query of `media/…`,
+`Content-Encoding` and the `Content-Security-Policy` of the answers unchanged; and a frame with
+`allow="fullscreen; clipboard-read; clipboard-write; autoplay"` and, when it has a `sandbox`, at least `allow-scripts allow-same-origin`.
+
 ### The `gui` key
 
 [`filmcraft/craft.json`](../filmcraft/craft.json) is a complete example. `sync.mjs` checks the keys.
@@ -235,7 +297,7 @@ request and WebSocket.
 | `recovery` | how to start with an unsaved document: files the application offers for recovery after a crash. `dir` (in the window's `HOME`; its parent is emptied first), the names `snapshot` and `session`, the `content` of the session file (`{path}`, `{name}`, `{time}`, `{bytes}`) and the arguments `args` |
 | `bridge` | `args` of `<app>-cli mcp` that connect it to the application (the switch and the form of the address differ: `--bridge 127.0.0.1:{port}`, `--connect …`, `--attach {port}`) and `tokenEnv`, the variable both sides read the control token from |
 | `extension` | of the document files |
-| `calls` | tool calls (`name`, `arguments`) for `inspect`, `saveCopy` (`{path}`), `open` (`{path}`), `openAsNew` (`{path}`, `{name}`; a document without a path), `markDirty` (makes the engine take the open document for unsaved without changing it, e.g. a step and its undo), `jobs` (a list), `ui` and `dismiss` (closes a dialog) |
+| `calls` | tool calls (`name`, `arguments`) for `inspect`, `saveCopy` (`{path}`), `open` (`{path}`), `openAsNew` (`{path}`, `{name}`; a document without a path, also in place of an unsaved one), `markDirty` (makes the engine take the open document for unsaved without changing it, e.g. a step and its undo), `jobs` (a list), `ui` and `dismiss` (closes a dialog) |
 | `state` | where the answer of `inspect` has `path`, `name`, `revision` and `dirty`; further keys may be added for `sameDocument` |
 | `sameDocument` | keys of `state` that must be equal after the move |
 | `untouchedRevision` | highest `revision` of a document nobody has changed |
@@ -245,6 +307,20 @@ request and WebSocket.
 | `discardCommands` | command ids that replace the document without asking |
 | `settings` | optional; JSON files in the window's `HOME` and the values set in them before each start (no welcome dialog, no auto-save into `/work`) |
 | `blockedHosts` | optional; hosts the application cannot reach, i.e. where it looks for updates; everything else passes |
+| `web` | optional; the version in the browser, see below |
+
+Keys of `gui.web`; commands are lists of `{id, params}` run through the application's object in the page:
+
+| Key | Meaning |
+| --- | --- |
+| `sha256` | of `<app>-web-<version>.zip` in the release of `version` |
+| `api` | name of the application's object in the page (`window.<api>`), and the prefix of its messages `<api>:ready` and `<api>:save` |
+| `commands` | `inspect`, `saveCopy` (`{path}`), `saveAs` (`{path}`), `openAsNew` (`{path}`, `{name}`), `markDirty` |
+| `context` | optional; what the project file does not hold: `inspect` (commands), `keys` (name → key in the answer) and `restore` (commands with `{name}`; one without a value is left out) |
+| `run` | the tool call `{name, arguments}` that runs the command `{id}` with `{params}` in the headless engine |
+| `export` | the "Export" button: `steps` (one command with `{path}`), `extension`, and the keys `progress` and `error` of the job |
+| `direct`, `outputs`, `machine` | where tools and command ids run (above); `*` at the end stands for any rest. Put into `machine` whatever the web version cannot do or answers differently: files, preferences, models, system fonts |
+| `discardCommands` | further ids that would discard a person's unsaved work in this version |
 
 ### Turning it on for another plugin
 
@@ -260,6 +336,17 @@ request and WebSocket.
    all file dialogs, saving over a file owned by root, typing with diacritics, clipboard, sound. `GET /workmux/ui` must show
    the right state and `humanChangedAt` only on files the person saved.
 
+The version in the browser (`gui.web`), for an application with a `<app>-web-<version>.zip` in its releases:
+
+1. The page must have `window.<api>` with `execute(id, params)`, `request(method, params)`, `importFiles(files)`,
+   `openProject(file)` and `readFile(path)`, post `<api>:ready` and `<api>:save` to the page around when started with
+   `?host=parent`, and report a failed start in `window.<api>Load`. Another interface needs a change of `web/browser.js`.
+2. Go through the whole list of commands of the web version and sort out the ones for `machine`; check that the headless engine
+   opens what the page saves and the other way round, also a project that is unsaved and has no file.
+3. Write `gui.web`, run `sync.mjs`, raise `pluginVersion`, tell the bot about both versions in `instructions`.
+4. Try in a real browser: a person's change and undo, closing the page and cutting the network during a `command_batch`,
+   files, export with and without the page, switching in both directions, the role `view`, a browser without WebGL.
+
 An application whose CLI cannot connect to the desktop program, or that keeps its control token in a file, does not fit
 `gui` yet.
 
@@ -267,8 +354,9 @@ A plugin with its own `server.mjs` (SolidCraft, BlenderCraft) puts the value of 
 then writes only `gui/`. By hand:
 
 - `Dockerfile`: install the desktop program, run `gui/install.sh` as root, copy `gui/` and `gui.json`, `npm ci --prefix gui
-  --omit=dev`, `EXPOSE` the port (see the `gui:begin` blocks in `Dockerfile.in`);
-- `server.mjs`: `createWindow({ gui, name, cli, workDir, idleMs, env, host: { startBackend, resolveInWork, log } })`, before the
+  --omit=dev`, `EXPOSE` the port (see the `gui:begin` blocks in `Dockerfile.in`); with `web` also the files of the web version in
+  `/usr/share/craft-web`, wasm and scripts compressed with gzip (the `web:begin` block);
+- `server.mjs`: `createWindow({ gui, name, cli, workDir, idleMs, env, host: { startBackend, resolveInWork, namesFile, log } })`, before the
   server starts any process (it takes the token out of `env`), then `adopt(session)` right after a session got its `backend` (`{ client, transport }`), `handleHttp(req, res, pathname)`
   before the MCP route (it answers the three calls of the contract), `touch()` before sessions are closed as idle or evicted, and `shutdown()` on SIGTERM (see the
   `gui:begin` blocks in `craft-common/server.mjs`). Pass `_meta` of a tool result on to the client, and write files that
@@ -299,13 +387,15 @@ regenerated files of every Craft plugin. Never edit a generated file in a plugin
 version bump of one plugin is a change of its `craft.json` followed by the same sync.
 
 Lines between `gui:begin` and `gui:end` in `server.mjs` and `Dockerfile.in` belong to the window and are left out of
-plugins without `gui`; a change inside them, or in `gui/`, changes only the files of plugins with a window.
+plugins without `gui`; a change inside them, or in `gui/`, changes only the files of plugins with a window. The same goes for
+`web:begin` and `web:end` in `Dockerfile.in` and `gui.web`.
 
 The bridge tests run `server.mjs` against a fake CLI (`test/fake-cli.mjs`) and a fake `lame` (`test/fake-lame.mjs`), the
-window tests against a fake desktop (`test/fake-desktop.mjs`); `test/` is not copied into the plugins:
+window tests against a fake desktop (`test/fake-desktop.mjs`), those of the version in the browser against a fake page
+(`test/fake-page.mjs`); `test/` is not copied into the plugins:
 
 ```bash
 npm ci --prefix craft-common
 npm ci --prefix craft-common/gui
-node --test craft-common/test/bridge.test.mjs craft-common/test/window.test.mjs
+node --test craft-common/test/bridge.test.mjs craft-common/test/window.test.mjs craft-common/test/browser.test.mjs
 ```

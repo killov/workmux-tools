@@ -8,8 +8,8 @@ export const STATE_PATH = "/workmux/ui"; // GET, every few seconds
 export const OPEN_PATH = "/workmux/ui/open"; // POST
 export const CLOSE_PATH = "/workmux/ui/close"; // POST
 
-// WebSockets on ui.port.
-export const SOCKET_PATHS = { vnc: "/vnc", audio: "/audio", status: "/status" };
+// WebSockets on ui.port; `page` only when the application also runs in the browser.
+export const SOCKET_PATHS = { vnc: "/vnc", audio: "/audio", status: "/status", page: "/page" };
 
 /** Key in `_meta` of a tool result: a person changed the document. WorkMux writes the message for the agent from it. */
 export const HUMAN_CHANGED = "workmux/human-changed";
@@ -30,7 +30,7 @@ function outerState({ state, requested, wanted }) {
   return state === "open" ? "open" : "opening";
 }
 
-export function loadContract(env) {
+export function loadContract(env, { web = false } = {}) {
   const token = env[TOKEN_ENV];
   // No process the plugin starts may inherit it.
   delete env[TOKEN_ENV];
@@ -48,7 +48,7 @@ export function loadContract(env) {
         error: state === "error" ? window.message || "The window ended." : undefined,
         humanChangedAt,
         files,
-        webSocketPaths: Object.values(SOCKET_PATHS),
+        webSocketPaths: Object.values(SOCKET_PATHS).filter((name) => web || name !== SOCKET_PATHS.page),
       };
     },
   };

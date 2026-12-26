@@ -24,6 +24,14 @@ export function replaceFile(file, text) {
   fs.renameSync(`${file}.tmp`, file);
 }
 
+/** `file`, or the first of `name (2).ext`, `name (3).ext`… that does not exist. */
+export function freeFile(file) {
+  const { dir, name, ext } = path.parse(file);
+  let free = file;
+  for (let n = 2; fs.lstatSync(free, { throwIfNoEntry: false }); n++) free = path.join(dir, `${name} (${n})${ext}`);
+  return free;
+}
+
 export function createFiles({ workDir, log }) {
   const stateFile = path.join(workDir, STATE_FILE);
   const human = new Map(); // relative path -> ISO time of the person's last change

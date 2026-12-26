@@ -72,35 +72,71 @@ preloaded `meminfo.c` shim caps `MemTotal` in `/proc/meminfo` by the container's
 
 ## The window
 
-People can open the FilmCraft desktop app from WorkMux while the bot works. Both work on the same project: the person
-sees the bot's steps live, the bot is told when the person changed something, and after closing the bot continues
-without a window. The person has mouse, keyboard with shortcuts and diacritics, the clipboard in both directions, the
-app's file dialogs (they start in `/work`) and sound. Somebody whose role only allows watching sees and hears
-everything, their input is dropped on the server. How it works is in
-[`craft-common/`](../craft-common/README.md#the-window).
+People can open FilmCraft from WorkMux while the bot works. Both work on the same project: the person sees the bot's
+steps live, the bot is told when the person changed something, and after closing the bot continues without a window. The
+window has two versions, switched at its top at any time; the project moves along, the undo history does not. How it
+works is in [`craft-common/`](../craft-common/README.md#the-window).
 
-Good to know:
+| | In the browser (default) | Cloud |
+| --- | --- | --- |
+| Runs | FilmCraft's web version, on the person's device (WebGPU, or WebGL2) | the desktop app on the machine, streamed as a picture |
+| Smoothness | depends on the device; nothing is streamed but the project and the media it reads | depends on the machine's CPU and the connection |
+| Desktop app and X server on the machine | not running | running while the window is open |
+| Bot's tools | the same; its edits run in the open page, exports, previews and commands that name files on the machine | the same; everything runs in the desktop app |
+| Page closed, phone asleep, connection lost | the bot goes on on the machine, every step happens once; the page loads the current state on return | the bot goes on in the desktop app |
+| Person's changes | written into the project file within about a second; without a file into a draft `/work/<name>-window-<time>.fcproj` | saved by the person in the app |
+| Files from the person's device | "Add files", the app's import or drag and drop: they go to `/work` first | upload in WorkMux |
+| Export | "Export" at the top renders the open sequence on the machine into `/work` | the app's own export |
 
-- Opening and closing keeps the project, its path and unsaved changes, and never writes the project file. The **undo
+Somebody whose role only allows watching sees everything and changes nothing: in the browser version nothing their page
+sends is taken, in the Cloud version their input is dropped on the server.
+
+### Limits of the version in the browser
+
+- The app's own export does not work there, use the "Export" button (H.264 MP4) or ask the bot. Its Save As cannot offer
+  folders: the project goes to a free name in `/work`, e.g. `qa (2).fcproj`.
+- Proxies, pre-rendering, Project Manager, mask tracking, transcription, speech, templates and presets work only for the
+  bot or in the Cloud version. Only fonts of the app are available to the page, a title with another font looks different
+  than in the export.
+- Relinking offline media adds the picked file to `/work` but does not relink it; use the Cloud version.
+- Large MKV, WebM, audio and image files are read whole into the memory of the browser; from 192 MB the page suggests the
+  Cloud version. MP4 and MOV are read piece by piece.
+- A page closed without warning (a crash, a killed browser) loses up to about a second of the person's last changes.
+- One page works at a time, others watch and can take control. Changes made while disconnected are taken over when the
+  project did not change meanwhile; otherwise they are kept in a `-window-` file and both sides are told.
+- A browser with neither WebGPU nor WebGL2 gets a message and the button "Use the Cloud version".
+
+On a phone (tried at 390×844 with touch in Chromium's emulation):
+
+- The app has no layout for narrow screens. It is laid out 1000 px wide and scaled down; "Zoom" enlarges it, and while it
+  is on, a finger moves the picture instead of working in the app. Panels stay small.
+- Moving the playhead, selecting a clip, adding a file and switching versions work by touch. In the emulation the text
+  field got the focus, which opens the on-screen keyboard, only with the second tap.
+- **Not verified:** a real phone, iOS Safari and a phone that was locked for long. The tests stand in for sleep and
+  hidden pages.
+
+### Good to know
+
+- Opening, closing and switching keeps the project, its path and unsaved changes, and does not write the project file. The **undo
   history is lost** in both directions.
 - A running export finishes first; the page says so.
-- WorkMux marks the files a person changed in the window. A project the person saves while a tool call of the bot runs is
-  not marked.
+- WorkMux marks the files a person changed in the window. In the Cloud version a project the person saves while a tool
+  call of the bot runs is not marked.
 - Uploaded projects can be opened and saved over. Into a folder created by an upload the app cannot write: it reports
   "Permission denied", the page says it too, and the project has to be saved elsewhere in `/work`. Unsaved changes of
   such a project continue without a path after the window closes.
 - While a person has a dialog open, the bot's calls are refused with a message. Commands that would discard a person's
   unsaved work are refused as well.
-- `render_preview` and `render_frame` return a screenshot of the Program panel while the window is open and move the
-  playhead; `file.exportFrame` renders the clean frame.
+- `render_preview` and `render_frame` return a screenshot of the Program panel while the Cloud version is open and move
+  the playhead; `file.exportFrame` renders the clean frame. In the browser version they render the clean frame.
 - FilmCraft has one project open at a time, so the window shows one session; the others go on headless.
 - When the app crashes or the person quits it, the bot continues with a copy at most about 10 s old. The copies show up
   as "Copy of the project saved to …" in the app's status bar.
 - The app cannot reach `api.github.com` and `github.com`, so it neither offers nor installs updates; the pinned version
   stays. Speech and voice models come from other hosts and are not blocked.
 - Its periodic auto-save into `/work/Auto-Save` is off.
-- Clipboard and sound also need the browser's permission: where direct clipboard access is refused, the Clipboard button
-  has a text field; sound starts with a click on "Turn sound on".
+- In the Cloud version clipboard and sound also need the browser's permission: where direct clipboard access is refused,
+  the Clipboard button has a text field; sound starts with a click on "Turn sound on".
 
 Measured on 2026-12-26 on amd64 in a container with this manifest's limits (4 CPUs, 4 GB), no GPU, one viewer at
 1600×924:
@@ -125,6 +161,14 @@ Single exports took 11–22 s with both, more than the medians differ.
 - Opening took 1.2–1.8 s and closing 0.4–0.6 s with a project of a few clips.
 - Playing 1080p on the CPU is not smooth: the test clip ran at about 8 frames per second. Use proxies or a lower
   playback resolution. The memory and CPU limits of the manifest did not have to change.
+- **Playback in both versions** (1080p30 H.264, resolution 1/2, window 1600×924, `perf.stats` after 8 s, container with 4
+  CPUs, **no GPU on either side**, the browser drawing in software): Cloud 65 frames shown and 112 dropped, about 8 per
+  second; in the browser 5 shown and 236 dropped, under 1 per second. In a small window (1010×640) the browser reached
+  about 14 per second, so it is the drawing that is slow, not the decoding. The version in the browser needs a device with a GPU;
+  its smoothness there is **not verified**. On a device without a GPU take the Cloud version.
+- The web version adds 16 MB to the image (compressed wasm and scripts, from 1296 to 1312 MB; the second number is the
+  first plus the size of the added files). The page was ready in about 1 s next to the machine; it downloads 15 MB the first
+  time.
 - The image grew by the desktop app (115 MB), Mesa with LLVM for software Vulkan and the libraries of `zenity`, which
   shows the file dialogs (it depends on WebKitGTK).
 - **Not verified:** arm64 (the checksum of the arm64 package and the Debian packages exist, nothing was run) and a GPU.
@@ -135,6 +179,8 @@ FilmCraft **0.20.1**, pinned in `craft.json` with the SHA-256 of the release `.d
 `Dockerfile` carries them as `ARG` defaults. `filmcraft-cli`, the desktop app `filmcraft` and the licence files are
 extracted from the package. To update, change `version` and both
 checksums in `craft.json` from the release's `SHA256SUMS.txt` (no `-rc` releases) and run `node craft-common/sync.mjs`.
+The web version (`filmcraft-web-<version>.zip`, `gui.web.sha256`) is of the same release, so that both read the same
+project files.
 
 ## Environment
 
@@ -149,6 +195,7 @@ checksums in `craft.json` from the release's `SHA256SUMS.txt` (no `-rc` releases
 | `MAX_SESSIONS` | `4` | FilmCraft processes at once; the least recently used is closed beyond it (logged; its client gets a 404 that says so) |
 | `CRAFT_GUI_PORT` | `8081` | HTTP port of the window (`gui.port` in `craft.json`) |
 | `CRAFT_GUI_DIR` | `~/.craft-window` | working files of the window, outside `/work` |
+| `CRAFT_WEB_DIR` | `/usr/share/craft-web` | the web version of the app |
 | `WORKMUX_UI_TOKEN` | — | secret that WorkMux sends with every request of the window; without it the window stays closed ([contract](../craft-common/README.md#the-contract-with-workmux)) |
 | `FILMCRAFT_*` | — | passed to the headless `filmcraft-cli` |
 
@@ -165,4 +212,4 @@ Then point any MCP client with streamable HTTP at `http://localhost:8080/mcp`.
 ## License
 
 This wrapper is MIT (see the repository's `LICENSE`). FilmCraft itself is MIT/Apache-2.0; its licence files are in
-the image under `/usr/share/doc/filmcraft`. The window's page uses noVNC (MPL-2.0), unmodified, installed from npm.
+the image under `/usr/share/doc/filmcraft` and `/usr/share/doc/filmcraft-web`. The window's page uses noVNC (MPL-2.0), unmodified, installed from npm.

@@ -45,7 +45,7 @@ async function waitFor(check, what, ms = 5_000) {
 async function startBridge({ engineRoots = true, relativePaths = false, encodeMp3 = false, mcpArgs, env = {}, craft = {} } = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "fakecraft-"));
   // As in a plugin without a window; window.test.mjs covers the other variant.
-  fs.writeFileSync(path.join(dir, "server.mjs"), renderBlocks(fs.readFileSync(path.join(COMMON, "server.mjs"), "utf8"), false));
+  fs.writeFileSync(path.join(dir, "server.mjs"), renderBlocks(fs.readFileSync(path.join(COMMON, "server.mjs"), "utf8"), []));
   fs.symlinkSync(path.join(COMMON, "node_modules"), path.join(dir, "node_modules"));
   fs.writeFileSync(path.join(dir, "craft.json"), JSON.stringify({ app: "fakecraft", name: "FakeCraft", hideTools: [], callTimeoutMs: 10_000, engineRoots, mcpArgs, relativePaths, encodeMp3, base64Formats: { png: "png" }, nonFileArgs: { set_property: ["path"] }, ...craft }));
   const work = path.join(dir, "work");

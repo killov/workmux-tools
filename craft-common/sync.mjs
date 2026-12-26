@@ -6,7 +6,7 @@
 // WorkMux builds each plugin from its own folder only, so a Craft plugin carries its own copy of server.mjs,
 // meminfo.c, package.json and package-lock.json, and a Dockerfile rendered from Dockerfile.in with the values of its
 // craft.json. A craft.json with `gui` also gets the window: the marked blocks of server.mjs and Dockerfile.in
-// (blocks.mjs) and a copy of gui/. A plugin with a server.mjs of its own has a gui.json instead (the value of `gui`) and
+// (blocks.mjs) and a copy of gui/, with `gui.web` also what runs the application in the browser. A plugin with a server.mjs of its own has a gui.json instead (the value of `gui`) and
 // gets only the copy of gui/. Without <dir> every root folder with a craft.json or gui.json is synced. --check writes
 // nothing and exits 1 when a generated file differs from what this script would write.
 
@@ -32,7 +32,24 @@ const isTextList = (v) => Array.isArray(v) && v.every(isText);
 const isObject = (v) => Boolean(v) && typeof v === "object" && !Array.isArray(v);
 const GUI_CALLS = ["inspect", "saveCopy", "open", "openAsNew", "markDirty", "jobs", "ui", "dismiss"];
 const GUI_STATE = ["path", "name", "revision", "dirty"];
-// Every key of `gui` and its check; all are required except `settings` and `blockedHosts` (README, "The window").
+// Files of gui/ that only a window with `gui.web` needs.
+const WEB_FILES = ["gui/browser.mjs", "gui/control.mjs", "gui/web/browser.js", "gui/web/frame.js"];
+const WEB_COMMANDS = ["inspect", "saveCopy", "saveAs", "openAsNew", "markDirty"];
+const isSteps = (v) => Array.isArray(v) && v.length > 0 && v.every((step) => isText(step?.id) && (step.params === undefined || isObject(step.params)));
+// Every key of `gui.web` and its check; all are required except `context` (README, "In the browser").
+const WEB_KEYS = {
+  sha256: [(v) => SHA256_RE.test(v), "must be the 64 hex digits of <app>-web-<version>.zip from SHA256SUMS.txt"],
+  api: [(v) => /^[a-z][A-Za-z0-9]*$/.test(v), "must be the name of the application's object in the page"],
+  commands: [(v) => isObject(v) && WEB_COMMANDS.every((c) => isSteps(v[c])), `must have a list of {id, params} for ${WEB_COMMANDS.join(", ")}`],
+  context: [(v) => v === undefined || (isObject(v) && isSteps(v.inspect) && isObject(v.keys) && Object.values(v.keys).every(isText) && isSteps(v.restore)), "must have inspect, keys and restore"],
+  run: [(v) => isObject(v) && isText(v.name) && isObject(v.arguments), "must be the tool call {name, arguments} that runs the command {id} with {params}"],
+  export: [(v) => isObject(v) && isSteps(v.steps) && v.steps.length === 1 && /^[a-z0-9]+$/.test(v.extension) && isText(v.progress) && isText(v.error), "must have steps with one command, extension, progress and error"],
+  direct: [isTextList, "must be a list of tools and command ids"],
+  outputs: [isTextList, "must be a list of tools and command ids"],
+  machine: [isTextList, "must be a list of tools and command ids"],
+  discardCommands: [isTextList, "must be a list of command ids"],
+};
+// Every key of `gui` and its check; all are required except `settings`, `blockedHosts` and `web` (README, "The window").
 const GUI_KEYS = {
   port: [(v) => Number.isInteger(v) && v > 1023 && v < 65536 && v !== 8080, "must be a port above 1023 other than 8080"],
   command: [(v) => /^[a-z0-9][a-z0-9_-]*$/.test(v), "must be the name of the desktop program"],
@@ -53,12 +70,17 @@ const GUI_KEYS = {
   discardCommands: [isTextList, "must be a list of command ids"],
   settings: [(v) => v === undefined || (isObject(v) && Object.values(v).every(isObject)), "must map files in HOME to JSON objects"],
   blockedHosts: [(v) => v === undefined || isTextList(v), "must be a list of host names"],
+  web: [(v) => v === undefined || isObject(v), "must be an object"],
 };
+
+function keyProblems(name, value, keys) {
+  const problems = Object.entries(keys).filter(([key, [valid]]) => !valid(value[key])).map(([key, [, message]]) => `${name}.${key} ${message}`);
+  return [...problems, ...Object.keys(value).filter((key) => !(key in keys)).map((key) => `${name}.${key} is unknown`)];
+}
 
 function guiProblems(gui) {
   if (!isObject(gui)) return ["gui must be an object"];
-  const problems = Object.entries(GUI_KEYS).filter(([key, [valid]]) => !valid(gui[key])).map(([key, [, message]]) => `gui.${key} ${message}`);
-  return [...problems, ...Object.keys(gui).filter((key) => !(key in GUI_KEYS)).map((key) => `gui.${key} is unknown`)];
+  return [...keyProblems("gui", gui, GUI_KEYS), ...(isObject(gui.web) ? keyProblems("gui.web", gui.web, WEB_KEYS) : [])];
 }
 
 function loadCraft(dir) {
@@ -97,17 +119,19 @@ function loadCraft(dir) {
 }
 
 function loadGui(dir) {
-  const problems = guiProblems(readJson(dir, "gui.json"));
+  const gui = readJson(dir, "gui.json");
+  const problems = guiProblems(gui);
   if (problems.length) throw new Error(`${dir}/gui.json: ${problems.join("; ")}`);
+  return gui;
 }
 
 // gui/ without its node_modules, relative to the plugin folder. JavaScript gets the GENERATED header.
-function guiFiles() {
+function guiFiles(gui) {
   const names = fs
     .readdirSync(path.join(COMMON, "gui"), { recursive: true, withFileTypes: true })
     .filter((e) => e.isFile())
     .map((e) => path.relative(COMMON, path.join(e.parentPath, e.name)))
-    .filter((name) => !name.split(path.sep).includes("node_modules"));
+    .filter((name) => !name.split(path.sep).includes("node_modules") && (gui.web || !WEB_FILES.includes(name)));
   return Object.fromEntries(names.map((name) => [name, (/\.m?js$/.test(name) ? codeHeader(name) : "") + read(name)]));
 }
 
@@ -123,7 +147,8 @@ function strayGuiFiles(dir, files) {
 }
 
 function render(craft) {
-  const gui = Boolean(craft.gui);
+  const { gui } = craft;
+  const blocks = [gui && "gui", gui?.web && "web"].filter(Boolean);
   const values = {
     APP: craft.app,
     NAME: craft.name,
@@ -132,19 +157,20 @@ function render(craft) {
     SHA256_X86_64: craft.sha256.x86_64,
     SHA256_AARCH64: craft.sha256.aarch64,
     APT_PACKAGES: ["tini", ...craft.aptPackages].join(" "),
-    ...(gui && { GUI_PORT: craft.gui.port }),
+    ...(gui && { GUI_PORT: gui.port }),
+    ...(gui?.web && { WEB_SHA256: gui.web.sha256 }),
   };
-  const dockerfile = renderBlocks(read("Dockerfile.in"), gui).replace(/\{\{(\w+)\}\}/g, (m, key) => {
+  const dockerfile = renderBlocks(read("Dockerfile.in"), blocks).replace(/\{\{(\w+)\}\}/g, (m, key) => {
     if (!(key in values)) throw new Error(`Dockerfile.in: unknown placeholder ${m}`);
     return values[key];
   });
   return {
-    "server.mjs": codeHeader("server.mjs") + renderBlocks(read("server.mjs"), gui),
+    "server.mjs": codeHeader("server.mjs") + renderBlocks(read("server.mjs"), blocks),
     "meminfo.c": codeHeader("meminfo.c") + read("meminfo.c"),
     "package.json": read("package.json"),
     "package-lock.json": read("package-lock.json"),
     Dockerfile: DOCKERFILE_HEADER + dockerfile,
-    ...(gui && guiFiles()),
+    ...(gui && guiFiles(gui)),
   };
 }
 
@@ -165,8 +191,7 @@ for (const dir of dirs) {
   try {
     if (fs.existsSync(path.join(ROOT, dir, "gui.json"))) {
       if (fs.existsSync(path.join(ROOT, dir, "craft.json"))) throw new Error(`${dir}: put gui into craft.json, gui.json is for a plugin without one`);
-      loadGui(dir);
-      files = guiFiles();
+      files = guiFiles(loadGui(dir));
     } else files = render(loadCraft(dir));
   } catch (err) {
     console.error(`error: ${err.message}`);
