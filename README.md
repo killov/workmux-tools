@@ -18,6 +18,7 @@ workmux-tools/
 ├── slack/                   Slack — messages, channels, threads, search, reactions as the app or the connected person; Slack events wake the bot
 ├── bambulab/                Bambu Lab — slice models with OrcaSlicer, print on a Bambu Lab printer in the LAN
 ├── homeassistant/           Home Assistant — wake a computer with Wake on LAN, read entity states
+├── niimbot/                 Niimbot — design labels and print them on NIIMBOT printers from the person's browser, with a window for people
 ├── blendercraft/            BlenderCraft — headless Blender for game 3D models (bpy scripts, previews, GLB/FBX export)
 ├── photocraft/              PhotoCraft — PSD-compatible image editor (ArtCraft), built from craft-common/
 │   ├── craft.json           app, release version and checksums
@@ -49,6 +50,7 @@ workmux-tools/
 | [`slack`](slack/) | Slack through the Web API: send messages and thread replies, read channels and threads, search, reactions, channels and users, as the app's bot or as the connected person (writes under their name, reads their DMs). Mentions of the app, DMs, reactions, and DMs and mentions of the connected person wake the bot (plugin `events`; WorkMux subscribes the webhook, or `events_subscribe` returns the steps for a person). One Slack access: one consent connects the app and the person, direct tokens are an advanced alternative |
 | [`bambulab`](bambulab/) | Bambu Lab 3D printing: slice STL/3MF/STEP/OBJ with the [OrcaSlicer](https://github.com/OrcaSlicer/OrcaSlicer) CLI and Bambu Lab profiles (.gcode.3mf, plate preview, time and grams), send it to the printer and start, pause, resume or stop the print, read status, AMS trays and HMS errors. LAN mode only (FTPS + MQTT); one Bambu Lab access with the printer's IP, serial and access code, not needed for slicing |
 | [`homeassistant`](homeassistant/) | Wake a computer through [Home Assistant](https://www.home-assistant.io): press its Wake on LAN button or switch, or send a magic packet to a MAC address, then check an entity's state. Talks to the REST API with one Home Assistant access (address and long-lived access token); no other Home Assistant services can be called |
+| [`niimbot`](niimbot/) | Labels for [NIIMBOT](https://www.niimbot.com) printers (made for the B21 Pro): text, QR codes, barcodes, pictures and frames in mm, PNG preview, templates. People open its window with a label editor in their browser, edit the same labels as the bot, connect the printer over Bluetooth or USB and print; the bot prints through that window. Built on [niimbluelib](https://github.com/MultiMote/niimbluelib) |
 | [`blendercraft`](blendercraft/) | Headless [Blender](https://www.blender.org) 4.5 LTS for game 3D models: model, unwrap UVs, add materials, rigs and animation with bpy scripts, read polycount, materials, UV layers and armatures, render PNG previews, decimate, import GLB/FBX/OBJ/STL, export GLB/FBX/OBJ/STL/USD. Cycles renders on an NVIDIA GPU when the machine has one (`gpu: optional`), else on the CPU |
 | [`photocraft`](photocraft/) | [PhotoCraft](https://getartcraft.com/apps/photocraft) image editor (ArtCraft): open photos and PSD/TIFF/HEIC/XCF…, crop, filters, adjustments, layers and masks through 500+ commands, export PNG/JPEG/WebP/TIFF/PSD |
 | [`vectorcraft`](vectorcraft/) | [VectorCraft](https://getartcraft.com/apps/vectorcraft) vector illustration (ArtCraft): open SVG/PDF/AI/EPS, draw shapes, paths and type, effects, Pathfinder, export SVG/PDF/PNG |
@@ -172,7 +174,7 @@ themselves. The manifest declares it with `"ui": { "port": 8081, "path": "/" }`:
   plugin works as if it had none, and the MCP sessions go on through both;
 - `x-workmux-ui-role` says who may work (`control`) and who only watches (`view`).
 
-[`filmcraft/`](filmcraft/), [`cadcraft/`](cadcraft/), [`deckcraft/`](deckcraft/), [`effectcraft/`](effectcraft/), [`anicraft/`](anicraft/) and [`designcraft/`](designcraft/) (streamed only) and [`craft-anything/`](craft-anything/) (streamed, through the application's own AI agent) are the examples; [`craft-common/`](craft-common/README.md#the-window) has the shared base.
+[`filmcraft/`](filmcraft/), [`cadcraft/`](cadcraft/), [`deckcraft/`](deckcraft/), [`effectcraft/`](effectcraft/), [`anicraft/`](anicraft/) and [`designcraft/`](designcraft/) (streamed only) and [`craft-anything/`](craft-anything/) (streamed, through the application's own AI agent) are the examples, [`niimbot/`](niimbot/) is one without Craft: a small page that talks to a device of the person; [`craft-common/`](craft-common/README.md#the-window) has the shared base.
 
 [`solidcraft/`](solidcraft/) is a complete example: a Node 22 server (`@modelcontextprotocol/sdk`) that wraps a
 stdio MCP server, confines paths to `/work` and turns inline images into files. [`gws/`](gws/) shows how to wrap a

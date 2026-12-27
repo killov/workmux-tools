@@ -1,0 +1,111 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Niimbot</title>
+    <link rel="stylesheet" href="style.css" />
+    <script src="vendor/niimbluelib.min.js" defer></script>
+    <script src="app.js" type="module"></script>
+  </head>
+  <body>
+    <header>
+      <select id="labels" aria-label="Open a label"></select>
+      <button id="new" class="edit">New</button>
+      <button id="template" class="edit needs-label">Save as template</button>
+      <span class="space"></span>
+      <button id="undo" class="edit" title="Undo (Ctrl+Z)">Undo</button>
+      <button id="redo" class="edit" title="Redo (Ctrl+Shift+Z)">Redo</button>
+      <span id="saved" role="status"></span>
+    </header>
+
+    <div id="notice" role="alert" hidden>
+      <span id="notice-text"></span>
+      <button id="notice-action" hidden></button>
+      <button id="notice-close" aria-label="Close">×</button>
+    </div>
+
+    <main>
+      <section id="work">
+        <div id="add" class="edit needs-label" role="toolbar" aria-label="Add">
+          <button data-add="text">+ Text</button>
+          <button data-add="qr">+ QR code</button>
+          <button data-add="barcode">+ Barcode</button>
+          <button data-add="image">+ Image</button>
+          <button data-add="frame">+ Frame</button>
+          <input id="file" type="file" accept="image/png,image/jpeg,image/webp,image/gif" hidden />
+        </div>
+        <div id="desk">
+          <p id="empty">No label yet. Make one with New, or ask the bot for it.</p>
+          <div id="stage" class="needs-label"><canvas id="canvas"></canvas></div>
+        </div>
+        <p id="size" class="needs-label"></p>
+        <ul id="problems"></ul>
+      </section>
+
+      <aside>
+        <section id="item" hidden>
+          <h2 id="item-title"></h2>
+          <div id="item-fields" class="fields"></div>
+          <button id="remove" class="edit">Remove</button>
+        </section>
+
+        <section id="print">
+          <h2>Print</h2>
+          <p id="printer">No printer is connected.</p>
+          <div class="row edit">
+            <button id="bluetooth">Connect Bluetooth</button>
+            <button id="usb">Connect USB</button>
+            <button id="disconnect" hidden>Disconnect</button>
+          </div>
+          <div id="why" class="hint"></div>
+          <div class="row edit needs-label">
+            <label>Copies <input id="copies" type="number" min="1" max="100" value="1" /></label>
+            <button id="go" class="primary">Print</button>
+          </div>
+          <p id="job" role="status"></p>
+          <div class="row needs-label">
+            <button id="preview">Preview</button>
+            <button id="download">Download PNG</button>
+          </div>
+        </section>
+
+        <section id="label" class="needs-label">
+          <h2>Label</h2>
+          <div id="label-fields" class="fields"></div>
+        </section>
+      </aside>
+    </main>
+
+    <dialog id="new-dialog">
+      <form method="dialog">
+        <h2>New label</h2>
+        <label>Name <input name="name" required maxlength="80" pattern="[^\/\\]+" autocomplete="off" /></label>
+        <label>Start from <select name="template"></select></label>
+        <div id="new-size" class="row">
+          <label>Width, mm <input name="width" type="number" min="5" max="120" step="0.1" value="50" /></label>
+          <label>Height, mm <input name="height" type="number" min="5" max="300" step="0.1" value="30" /></label>
+        </div>
+        <div class="row"><button value="ok" class="primary">Create</button><button value="" formnovalidate>Cancel</button></div>
+      </form>
+    </dialog>
+
+    <dialog id="template-dialog">
+      <form method="dialog">
+        <h2>Save as template</h2>
+        <label>Name <input name="name" required maxlength="80" pattern="[^\/\\]+" autocomplete="off" /></label>
+        <label class="check"><input name="overwrite" type="checkbox" /> Replace a template of this name</label>
+        <div class="row"><button value="ok" class="primary">Save</button><button value="" formnovalidate>Cancel</button></div>
+      </form>
+    </dialog>
+
+    <dialog id="preview-dialog">
+      <form method="dialog">
+        <h2>What will be printed</h2>
+        <img id="preview-image" alt="Preview of the label" />
+        <p id="preview-text"></p>
+        <button class="primary">Close</button>
+      </form>
+    </dialog>
+  </body>
+</html>

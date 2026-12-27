@@ -1,0 +1,61 @@
+{
+  "$schema": "https://app.workmux.com/schemas/workmux-plugin.v1.json",
+  "version": 1,
+  "pluginVersion": "1.0.0",
+  "changelog": "First release: design labels, preview them and print them on NIIMBOT printers through the window in the person's browser (Bluetooth or USB). Main model B21 Pro.",
+  "slug": "niimbot",
+  "name": "Niimbot",
+  "description": "Design labels with text, QR codes, barcodes, pictures and frames in millimetres, preview them as PNG and print them on NIIMBOT label printers (made for the B21 Pro, other models that niimbluelib knows). The plugin has a window with a label editor: a person opens it in their browser, edits the same labels as the bot, connects the printer over Bluetooth or USB and prints; the bot prints through that window. Printing needs a browser with Web Bluetooth or Web Serial (Chrome or Edge on a computer, Chrome on Android); designing and the PNG work everywhere.",
+  "instructions": "Labels for NIIMBOT printers: design a label, show a preview, print it on the person's printer. The printer is connected to the person's own browser, never to this container, so print works only while they have the Niimbot window open with the printer connected.\n\n1. Ask for the size of the label on the roll in the printer when the user did not say it; the default is 50 × 30 mm for a B21 Pro (300 dpi). Its print head is about 50 mm wide, a wider label is refused. For another printer pass model as niimbluelib names it (B1, D11_H, D110, …). Bring pictures in with plugin_upload_file (PNG, JPEG, WebP, GIF).\n2. label_create {\"path\":\"shelf\",\"width_mm\":50,\"height_mm\":30,\"items\":[{\"type\":\"text\",\"text\":\"Screws M4\",\"x\":2,\"y\":2,\"width\":28,\"height\":10,\"bold\":true},{\"type\":\"qr\",\"text\":\"https://example.com/a1\",\"x\":32,\"y\":2,\"width\":16,\"height\":16},{\"type\":\"image\",\"path\":\"/work/logo.png\",\"x\":2,\"y\":15,\"width\":12,\"height\":12}]}. x, y, width and height are the item's box in mm from the top left corner, after its rotation (0, 90, 180, 270). Leave font_size_pt out and the text fills its box. Keep 1 to 2 mm free at the edges. Types: text, qr, barcode (code128, code39, ean13, ean8, upca, itf), image, frame.\n3. Look at `problems` in the answer (a code too small to read, text that does not fit, an item outside the label) and fix them with label_update; a label with problems cannot be printed. label_update changes only what you pass: add, change {id, …}, remove.\n4. label_preview {\"path\":\"shelf\"} writes the PNG that would be printed, dot by dot. Look at it, then hand it over with plugin_download_file and ask whether it is right.\n5. To print, call printer_status first. Without a window or a printer its message says what the person has to do: open the Niimbot window in WorkMux in Chrome or Edge, press Connect Bluetooth (or USB) and pick the printer. You cannot connect it for them. Tell them to keep the window open and in front while it prints; a window nobody looks at is closed after a few minutes.\n6. print {\"path\":\"shelf\",\"copies\":2} only when the person asked for the print and its number of copies. It waits up to 20 s; when the state is still running, follow it with print_status. done = printed. An error or failed = nothing was printed, pass on the reason. unknown = the connection or the printer broke off and labels may have come out: tell the person to look at the printer and ask whether to print again. Never call print again on your own after unknown; only when they say so, with reprint: true.\n7. The person can edit the same label in the window at any time. When you are told that a person changed it, call label_get before you change it. When label_update says that an item changed meanwhile, nothing was saved: look at the current state in the answer and decide again. label_open shows a label in their window.\n8. template_save {\"path\":\"shelf\",\"name\":\"shelf\"} keeps a label as /work/templates/shelf.niimlabel.json; start from it with label_create {\"path\":\"shelf-2\",\"template\":\"templates/shelf\"} and change the texts.\n9. The container and /work are deleted after the conversation is idle: download the .niimlabel.json files, templates and PNGs the user wants to keep; an uploaded .niimlabel.json can be opened again.",
+  "build": {
+    "dockerfile": "Dockerfile",
+    "context": "."
+  },
+  "mcp": {
+    "port": 8080,
+    "path": "/mcp"
+  },
+  "ui": {
+    "port": 8081,
+    "path": "/"
+  },
+  "resources": {
+    "memoryMb": 1024,
+    "cpus": 1
+  },
+  "idleMinutes": 30,
+  "files": {
+    "accepts": [
+      {
+        "type": "png",
+        "description": "Picture for a label"
+      },
+      {
+        "type": "jpg",
+        "description": "Picture for a label"
+      },
+      {
+        "type": "webp",
+        "description": "Picture for a label"
+      },
+      {
+        "type": "gif",
+        "description": "Picture for a label"
+      },
+      {
+        "type": "json",
+        "description": "Label or template saved earlier (.niimlabel.json)"
+      }
+    ],
+    "returns": [
+      {
+        "type": "png",
+        "description": "Preview of a label, one pixel per dot of the printer"
+      },
+      {
+        "type": "json",
+        "description": "Label or template (.niimlabel.json)"
+      }
+    ]
+  }
+}
