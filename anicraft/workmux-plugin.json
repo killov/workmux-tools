@@ -1,8 +1,8 @@
 {
   "$schema": "https://app.workmux.com/schemas/workmux-plugin.v1.json",
   "version": 1,
-  "pluginVersion": "1.1.0",
-  "changelog": "A person can open AniCraft from WorkMux and work on the bot's project in the desktop app, streamed from the machine. Both see each other's steps, and the project stays when the window closes. AniCraft 0.3.0 (from 0.2.1) adds 166 commands, among them the export of animated PNG and WebP; none was removed.",
+  "pluginVersion": "1.1.1",
+  "changelog": "Internal: the shared window code learned documents in tabs and a command line for CADCraft. Nothing changes for AniCraft except the wording of the note about unsaved projects in other tabs.",
   "slug": "anicraft",
   "name": "AniCraft",
   "description": "Headless 2D vector animation in the style of Flash/Animate (AniCraft from ArtCraft, open source, written in Rust). Draws shapes and paths, builds symbols, keyframes, motion and shape tweens on a timeline with layers and scenes, imports SVG, images and sound, runs any of its engine commands, renders PNG frames and exports animated GIF, MP4, WebM, Lottie JSON, SVG and PNG frames, sprite sheets and HTML.",

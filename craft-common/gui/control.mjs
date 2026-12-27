@@ -4,13 +4,18 @@
 // One JSON object per line: {id, token, method, params} -> {id, ok, result | error}. The CLI sends a request again when the
 // connection fails or no answer comes within 90 s, so a connection is never closed under a request and `handle` has to
 // answer earlier than that, also when the page is gone.
+//
+// The CLI gets the token in its environment, or reads it from a file in XDG_RUNTIME_DIR (`gui.bridge.tokenFile`), which only
+// the plugin's user can read and which ends with the port.
 
 import { randomBytes } from "node:crypto";
+import fs from "node:fs";
 import net from "node:net";
+import path from "node:path";
 import { createInterface } from "node:readline";
 
 /** `handle(method, params)` resolves with {ok, result} or {ok: false, error} and never rejects. */
-export async function startControl(handle) {
+export async function startControl(handle, { tokenFile, stateDir }) {
   const token = randomBytes(32).toString("hex");
   const sockets = new Set();
   const server = net.createServer((socket) => {
@@ -28,10 +33,15 @@ export async function startControl(handle) {
     });
   });
   await new Promise((resolve, reject) => server.once("error", reject).listen(0, "127.0.0.1", resolve));
+  const { port } = server.address();
+  const runDir = tokenFile && fs.mkdtempSync(path.join(stateDir, "control-"));
+  if (runDir) fs.writeFileSync(path.join(runDir, tokenFile.replace("{port}", port)), token, { mode: 0o600 });
   return {
-    port: server.address().port,
+    port,
     token,
+    env: runDir ? { XDG_RUNTIME_DIR: runDir } : {},
     close() {
+      if (runDir) fs.rmSync(runDir, { recursive: true, force: true });
       server.close();
       for (const socket of sockets) socket.destroy();
     },

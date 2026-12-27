@@ -39,11 +39,20 @@
     return file;
   };
 
-  // The application takes the rejection for a cancelled dialog.
-  window.showOpenFilePicker = ({ multiple = false } = {}) => {
+  const { click } = HTMLElement.prototype;
+  const pick = (multiple) => {
     const input = Object.assign(document.createElement("input"), { type: "file", multiple });
     input.onchange = () => tell({ type: "workmux:files", files: [...input.files] });
-    input.click();
+    click.call(input);
+  };
+  // An application that opens files through a field of its own never hears of the choice.
+  HTMLInputElement.prototype.click = function () {
+    if (this.type === "file") pick(this.multiple);
+    else click.call(this);
+  };
+  // The application takes the rejection for a cancelled dialog.
+  window.showOpenFilePicker = ({ multiple = false } = {}) => {
+    pick(multiple);
     return Promise.reject(new DOMException("The files are added by the page around", "AbortError"));
   };
   window.addEventListener("dragover", (event) => event.preventDefault(), true);

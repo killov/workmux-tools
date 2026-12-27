@@ -1,8 +1,8 @@
 {
   "$schema": "https://app.workmux.com/schemas/workmux-plugin.v1.json",
   "version": 1,
-  "pluginVersion": "1.2.2",
-  "changelog": "Fix: when a file dialog opens in the Cloud version at the very moment the agent makes a call, the agent is told about the dialog instead of a window that does not answer. The rest is preparation of the shared window code for other plugins.",
+  "pluginVersion": "1.2.3",
+  "changelog": "The file /work/<name>-window-<time> that keeps a person's unsaved work in the browser version no longer disappears when the bot saves the project into it. The rest is internal: the shared window code learned documents in tabs and a command line for CADCraft.",
   "slug": "filmcraft",
   "name": "FilmCraft",
   "description": "Headless video editor (FilmCraft from ArtCraft, open source, written in Rust). Imports MP4, MOV, WebM and MKV video, WAV/MP3 audio and still images, builds sequences on a multi-track timeline, cuts, trims and places clips, adds titles and shapes, transitions, effects, color grading (Lumetri), audio mixing and captions, runs any of its 700+ editor commands, renders PNG frames and exports H.264 MP4, ProRes/DNxHR MOV, GIF, WAV and MP3.",

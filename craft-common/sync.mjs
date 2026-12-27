@@ -36,28 +36,52 @@ const GUI_STATE = ["path", "name", "revision", "dirty"];
 const AUTOSAVE_CALLS = ["inspect", "saveCopy", "new", "open", "recover"];
 const AUTOSAVE_STATE = ["folder", "name", "revision", "dirty"];
 const DIALOG_CALLS = ["ui", "dismiss"];
+const TAB_CALLS = ["new", "close", "switch"];
 const isCall = (v) => isText(v?.name) && isObject(v.arguments);
-const hasCalls = (calls, names) => names.every((c) => isCall(calls[c]));
+const isCallList = (v) => Array.isArray(v) && v.length > 0 && v.every(isCall);
+const isRequest = (v) => isText(v?.method) && isObject(v.params);
+// Two of the calls can be a list; the copy can also come as bytes.
+const hasCall = (calls, name) => {
+  if (name === "inspect" && isCallList(calls.inspect)) return true;
+  if (name === "dismiss" && Array.isArray(calls.dismiss)) return calls.dismiss.every((v) => isCall(v) || isRequest(v));
+  return isCall(name === "saveCopy" && calls.read ? calls.read : calls[name]);
+};
+const hasCalls = (calls, names) => names.every((c) => hasCall(calls, c));
+// Calls that come all or not at all.
+const together = (calls, names) => !names.some((c) => calls[c]) || hasCalls(calls, names);
+const isPattern = (v) => {
+  try {
+    return isText(v) && Boolean(new RegExp(v));
+  } catch {
+    return false;
+  }
+};
 const isRelative = (v) => isText(v) && !v.startsWith("/") && !v.split("/").includes("..");
 // Files of gui/ that only a window with `gui.web` needs.
 const WEB_FILES = ["gui/browser.mjs", "gui/control.mjs", "gui/web/browser.js", "gui/web/frame.js"];
 const WEB_COMMANDS = ["inspect", "saveCopy", "saveAs", "openAsNew", "markDirty"];
-const isSteps = (v) => Array.isArray(v) && v.length > 0 && v.every((step) => isText(step?.id) && (step.params === undefined || isObject(step.params)));
-// Every key of `gui.web` and its check; all are required except `context` (README, "In the browser").
+const INLINE_COMMANDS = ["inspect", "read", "new", "close", "open", "saveAs", "openAsNew", "markDirty"];
+const isSteps = (v) => Array.isArray(v) && v.length > 0 && v.every((step) => isText(step?.id ?? step?.method) && (step.params === undefined || isObject(step.params)));
+const isWebFile = (v) => isObject(v) && Object.keys(v).every((key) => ["backup", "convert"].includes(key)) && (v.backup === undefined || isText(v.backup)) && (v.convert === undefined || (isTextList(v.convert) && ["{from}", "{to}"].every((key) => v.convert.includes(key))));
+// Every key of `gui.web` and its check, which also gets the whole `gui.web` and `gui`; all are required except `context`,
+// `files` and `undo` (README, "In the browser").
 const WEB_KEYS = {
   sha256: [(v) => SHA256_RE.test(v), "must be the 64 hex digits of <app>-web-<version>.zip from SHA256SUMS.txt"],
   api: [(v) => /^[a-z][A-Za-z0-9]*$/.test(v), "must be the name of the application's object in the page"],
-  commands: [(v) => isObject(v) && WEB_COMMANDS.every((c) => isSteps(v[c])), `must have a list of {id, params} for ${WEB_COMMANDS.join(", ")}`],
-  context: [(v) => v === undefined || (isObject(v) && isSteps(v.inspect) && isObject(v.keys) && Object.values(v.keys).every(isText) && isSteps(v.restore)), "must have inspect, keys and restore"],
+  commands: [(v, web, gui) => isObject(v) && (v.read ? INLINE_COMMANDS : WEB_COMMANDS).every((c) => isSteps(v[c])) && (!v.fit || isSteps(v.fit)) && (!v.read || Boolean(gui.calls?.switch)), `must have a list of {id, params} or {method, params} for ${WEB_COMMANDS.join(", ")}, or, with calls.switch, for ${INLINE_COMMANDS.join(", ")}; fit is optional`],
+  context: [(v, web, gui) => v === undefined || (isObject(v) && isSteps(v.restore) && (gui.context ? !v.inspect && !v.keys : isSteps(v.inspect) && isObject(v.keys) && Object.values(v.keys).every(isText))), "must have inspect, keys and restore, only restore with gui.context"],
+  files: [(v, web) => v === undefined || (Boolean(web.commands?.read) && isObject(v) && Object.values(v).every(isWebFile)), "must map extensions to {backup, convert}, both optional, convert with {from} and {to}, only with commands.read"],
   run: [(v) => isObject(v) && isText(v.name) && isObject(v.arguments), "must be the tool call {name, arguments} that runs the command {id} with {params}"],
-  export: [(v) => isObject(v) && isSteps(v.steps) && v.steps.length === 1 && /^[a-z0-9]+$/.test(v.extension) && isText(v.progress) && isText(v.error), "must have steps with one command, extension, progress and error"],
+  export: [(v, web, gui) => isObject(v) && isSteps(v.steps) && v.steps.length === 1 && /^[a-z0-9]+$/.test(v.extension) && [v.progress, v.error].every((key) => (gui.calls?.jobs ? isText(key) : key === undefined)), "must have steps with one command and extension, with calls.jobs also progress and error"],
   direct: [isTextList, "must be a list of tools and command ids"],
   outputs: [isTextList, "must be a list of tools and command ids"],
   machine: [isTextList, "must be a list of tools and command ids"],
+  undo: [(v) => v === undefined || isTextList(v), "must be a list of command ids"],
   discardCommands: [isTextList, "must be a list of command ids"],
 };
 // The check of a key that only an application without `gui.autosave` has.
 const plain = (valid) => (v, gui) => (gui.autosave ? v === undefined : valid(v));
+const withRecovery = (valid) => (v, gui) => (gui.recovery ? valid(v) : v === undefined);
 // The check of a key that goes with the call `name`.
 const withCall = (name, valid) => (v, gui) => (gui.calls?.[name] ? valid(v) : v === undefined);
 // Every key of `gui` and its check, which also gets the whole `gui` (README, "The `gui` key").
@@ -65,24 +89,31 @@ const GUI_KEYS = {
   port: [(v) => Number.isInteger(v) && v > 1023 && v < 65536 && v !== 8080, "must be a port above 1023 other than 8080"],
   command: [(v) => /^[a-z0-9][a-z0-9_-]*$/.test(v), "must be the name of the desktop program"],
   args: [(v) => isTextList(v) && v.some((a) => a.includes("{port}")), "must be a list of arguments with {port}"],
-  emptyArgs: [plain(isTextList), "must be a list of arguments, none with autosave"],
-  openArgs: [plain((v) => isTextList(v) && v.includes("{path}")), 'must be a list of arguments with "{path}", none with autosave'],
-  recovery: [plain((v) => isObject(v) && isTextList(v.args) && isText(v.dir) && v.dir.includes("/") && isText(v.snapshot) && isText(v.session) && isObject(v.content)), "must have args, dir (below a folder of its own), snapshot, session and content, none with autosave"],
+  emptyArgs: [withRecovery(isTextList), "must be a list of arguments, only with recovery"],
+  openArgs: [withRecovery((v) => isTextList(v) && v.includes("{path}")), 'must be a list of arguments with "{path}", only with recovery'],
+  recovery: [(v, gui) => (gui.autosave || !(v || gui.emptyArgs || gui.openArgs) ? v === undefined : isObject(v) && isTextList(v.args) && isText(v.dir) && v.dir.includes("/") && isText(v.snapshot) && isText(v.session) && isObject(v.content)), "must have args, dir (below a folder of its own), snapshot, session and content when there are emptyArgs and openArgs, none with autosave"],
   autosave: [(v, gui) => v === undefined || (isObject(v) && ["path", "name", "time"].every((k) => isText(v[k])) && isRelative(v.tabs) && !gui.web), "must have path, name and time (keys of the session file) and tabs (a folder in HOME), without web"],
-  bridge: [(v) => isObject(v) && isTextList(v.args) && v.args.some((a) => a.includes("{port}")) && /^[A-Z][A-Z0-9_]*$/.test(v.tokenEnv), "must have args with {port} and tokenEnv"],
+  crashCopies: [plain((v) => v === undefined || (isObject(v) && isRelative(v.dir) && isPattern(v.name))), "must have dir (a folder in HOME) and name (a regular expression with the name as its group), not with autosave"],
+  bridge: [(v) => isObject(v) && isTextList(v.args) && v.args.some((a) => a.includes("{port}")) && (v.tokenFile === undefined ? /^[A-Z][A-Z0-9_]*$/.test(v.tokenEnv) : v.tokenEnv === undefined && /^[\w.{}-]+$/.test(v.tokenFile) && v.tokenFile.includes("{port}")), "must have args with {port} and either tokenEnv or tokenFile, a file name with {port}"],
   extension: [(v) => /^[a-z0-9]+$/.test(v), "must be a file extension without the dot"],
   calls: [
-    (v, gui) => isObject(v) && hasCalls(v, gui.autosave ? AUTOSAVE_CALLS : GUI_CALLS) && (!v.jobs || isCall(v.jobs)) && (!DIALOG_CALLS.some((c) => v[c]) || hasCalls(v, DIALOG_CALLS)),
-    `must have {name, arguments} for ${GUI_CALLS.join(", ")} (with autosave ${AUTOSAVE_CALLS.join(", ")}), jobs is optional, ${DIALOG_CALLS.join(" and ")} come together`,
+    (v, gui) => isObject(v) && hasCalls(v, gui.autosave ? AUTOSAVE_CALLS : GUI_CALLS) && (!v.jobs || isCall(v.jobs)) && ["prepare", "fit"].every((c) => !v[c] || isCall(v[c])) && (!v.inspectWindow || isCallList(v.inspectWindow)) && together(v, DIALOG_CALLS) && (Boolean(gui.autosave) || together(v, TAB_CALLS)) && (Boolean(gui.recovery || gui.autosave) || isCall(v.switch)),
+    `must have {name, arguments} for ${GUI_CALLS.join(", ")} (with autosave ${AUTOSAVE_CALLS.join(", ")}), jobs, prepare, fit and inspectWindow (a list) are optional, ${DIALOG_CALLS.join(" and ")} come together, so do ${TAB_CALLS.join(", ")}, which an application without recovery needs`,
   ],
   state: [(v, gui) => isObject(v) && (gui.autosave ? AUTOSAVE_STATE : GUI_STATE).every((k) => isText(v[k])), `must name the keys of ${GUI_STATE.join(", ")} (with autosave ${AUTOSAVE_STATE.join(", ")}) in the answer of inspect`],
-  context: [(v, gui) => v === undefined || (Boolean(gui.autosave) && isObject(v) && isObject(v.keys) && Object.values(v.keys).every(isText) && isText(v.inside) && Array.isArray(v.restore) && v.restore.every(isCall)), "must have keys, inside and restore (a list of {name, arguments}), only with autosave"],
+  windowState: [(v, gui) => (gui.calls?.inspectWindow ? isObject(v) && Object.values(v).every(isText) : v === undefined), "must name the keys that differ from state in the answer of inspectWindow, only with that call"],
+  context: [(v, gui) => v === undefined || (!gui.recovery && isObject(v) && isObject(v.keys) && Object.values(v.keys).every(isText) && (v.inside === undefined || isText(v.inside)) && isCallList(v.restore)), "must have keys and restore (a list of {name, arguments}), inside is optional, not with recovery"],
+  noDocument: [withCall("switch", isText), "must be a part of the error of inspect when no document is open, only with calls.switch"],
+  trustDirty: [(v) => v === undefined || v === true, "must be true or left out"],
   sameDocument: [(v) => isTextList(v) && v.length > 0, "must be a list of keys of state"],
   untouchedRevision: [Number.isInteger, "must be an integer"],
+  untouchedName: [(v) => v === undefined || isText(v), "must be the name of the empty document"],
   jobFinished: [withCall("jobs", isText), "must name a key of a job, only with calls.jobs"],
   jobStarted: [withCall("jobs", isText), "must name the key of the job in the answer of a call that started one, only with calls.jobs"],
   dialogs: [withCall("ui", (v) => isTextList(v) && v.length > 0), "must be a list of keys in the answer of ui, only with calls.ui"],
-  dialogResult: [withCall("ui", isText), "must name a key, only with calls.ui"],
+  dialogResult: [(v, gui) => (gui.typed ? v === undefined : withCall("ui", isText)(v, gui)), "must name a key, only with calls.ui and without typed"],
+  typed: [(v) => v === undefined || (isObject(v) && isObject(v.tools) && Object.values(v.tools).every(isText) && isCall(v.list) && isPattern(v.code)), "must have tools (name to the argument with the text), list (a tool call) and code (a regular expression)"],
+  openCommands: [(v) => v === undefined || isTextList(v), "must be a list of tools and command ids"],
   exports: [(v) => v === undefined || (isTextList(v) && v.length > 0), "must be a list of command ids"],
   discardCommands: [isTextList, "must be a list of command ids"],
   settings: [(v) => v === undefined || (isObject(v) && Object.values(v).every(isObject)), "must map files in HOME to JSON objects"],
@@ -90,14 +121,14 @@ const GUI_KEYS = {
   web: [(v) => v === undefined || isObject(v), "must be an object"],
 };
 
-function keyProblems(name, value, keys) {
-  const problems = Object.entries(keys).filter(([key, [valid]]) => !valid(value[key], value)).map(([key, [, message]]) => `${name}.${key} ${message}`);
+function keyProblems(name, value, keys, gui) {
+  const problems = Object.entries(keys).filter(([key, [valid]]) => !valid(value[key], value, gui)).map(([key, [, message]]) => `${name}.${key} ${message}`);
   return [...problems, ...Object.keys(value).filter((key) => !(key in keys)).map((key) => `${name}.${key} is unknown`)];
 }
 
 function guiProblems(gui) {
   if (!isObject(gui)) return ["gui must be an object"];
-  return [...keyProblems("gui", gui, GUI_KEYS), ...(isObject(gui.web) ? keyProblems("gui.web", gui.web, WEB_KEYS) : [])];
+  return [...keyProblems("gui", gui, GUI_KEYS), ...(isObject(gui.web) ? keyProblems("gui.web", gui.web, WEB_KEYS, gui) : [])];
 }
 
 function loadCraft(dir) {

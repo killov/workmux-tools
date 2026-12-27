@@ -17,9 +17,11 @@
 // Work of a person is written into the project's file as it comes. Work of the agent is not, it saves by command.
 // The messages between page and server are described in craft-common/README.md.
 
+import { execFile } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
+import { promisify } from "node:util";
 
 import { CallToolResultSchema, ErrorCode, McpError } from "@modelcontextprotocol/sdk/types.js";
 
@@ -31,6 +33,8 @@ const ALIVE_MS = 6_000; // the page reports every 2 s from a frame it draws; sil
 const REQUEST_MS = 25_000; // the application's own limit is 30 s, the CLI repeats a request after 90 s
 const LOAD_WAIT_MS = 5_000; // a call waits this long for a page that is just loading the project
 const JOB_POLL_MS = 1_000;
+const EXPORT_MS = 5 * 60_000; // of an export for the person that is one call
+const CONVERT_MS = 60_000;
 const MAX_LEASES = 100;
 const MAX_NAME = 200;
 const LOST = Symbol("the page was lost");
@@ -57,12 +61,14 @@ const listed = (list, name) => list.some((entry) => (entry.endsWith("*") ? name?
 
 /**
  * `machine` is a headless engine with the project open. `session()` gives the link of the session that has the window,
- * `ui` what manager.mjs shares: startBridge(), openDialog(), discards() and the texts of its refusals.
+ * `ui` what manager.mjs shares: startBridge(), openDialog(), discards() and the texts of its refusals. `written` outlives this
+ * window, see backUp().
  */
-export async function startBrowser({ gui, name, workDir, host, documents, files, ui, machine: engine, draft: earlierDraft, personUnsaved, session, onInput }) {
+export async function startBrowser({ gui, name, cli, cliEnv, workDir, stateDir, host, documents, commands, files, written, ui, machine: engine, draft: earlierDraft, personUnsaved, session, onInput }) {
   const { log } = host;
   const { web } = gui;
-  const { ask, callTool, inspect, capture, discard, openIn, baseName, keepInWork } = documents;
+  const { hasTabs, inWork, ask, callTool, inspect, capture, discard, openBlank, viewKey, isSaved, openIn, interrupted, baseName, keepInWork } = documents;
+  const inline = Boolean(web.commands.read); // the page takes and gives the project as bytes and knows no files
   const queue = createQueue(); // whoever reads or changes the project
   const onMachine = createQueue(); // whoever uses the machine's engine; always taken before `queue`, never inside it
   const exclusive = (run) => onMachine(() => queue(run));
@@ -77,24 +83,30 @@ export async function startBrowser({ gui, name, workDir, host, documents, files,
   let version = 1;
   let machineVersion = version;
   let machineContext = "{}";
+  let editedInPage = false; // where the last change was made; only there it can be undone
   let driver = null;
   let running = null; // the page a call of the agent runs in
   let bridge = null;
   let personTouched = personUnsaved; // unsaved work of a person is in `committed`
   let draft = earlierDraft; // file in /work with a person's work that has no file of its own
+  const drafts = new Set(); // those of documents in other tabs
   let problem = "";
   let exporting = false;
   let closed = false;
   let ids = 0;
 
+  // What the agent left half done in the machine's engine, such as a command that waits for a point. Only there it can go on.
+  let halfDone = unfinished(committed);
+
   committed.version = version;
+  releaseDraft();
   context = await machineState();
   machineContext = JSON.stringify(context);
   watchMachine();
   const control = await startControl(async (method, params) => {
     const answer = running && (await question(running, { type: "request", method, params }));
     return answer ? { ok: answer.ok, result: answer.result, error: answer.error } : { ok: false, error: "the page went away" };
-  });
+  }, { tokenFile: gui.bridge.tokenFile, stateDir });
 
   // -------------------------------------------------------------------------------------------
   // The machine's engine
@@ -112,13 +124,19 @@ export async function startBrowser({ gui, name, workDir, host, documents, files,
     };
   }
 
-  function runCommand(step, values = {}) {
-    return callTool(machine, step.id, fill(web.run, { id: step.id, params: fill(step.params ?? {}, values) }));
+  function runCommand(step, values = {}, timeout) {
+    return callTool(machine, step.id, fill(web.run, { id: step.id, params: fill(step.params ?? {}, values) }), timeout);
+  }
+
+  // Null when nothing is; otherwise the state as interrupted() takes it.
+  function unfinished({ running: command, inside }) {
+    return command || inside?.length ? { running: command, inside } : null;
   }
 
   // Empty when there is nothing to describe, e.g. no open sequence.
   async function machineState() {
     if (!web.context) return {};
+    if (!web.context.inspect) return (await inspect(machine)).context ?? {};
     const answer = await runCommand(web.context.inspect[0]).catch(() => null);
     return answer ? Object.fromEntries(Object.entries(web.context.keys).map(([key, keys]) => [key, at(answer, keys)])) : {};
   }
@@ -132,19 +150,22 @@ export async function startBrowser({ gui, name, workDir, host, documents, files,
       watchMachine();
     }
     if (machineVersion !== committed.version) {
-      const saved = !committed.dirty && Boolean(committed.path) && sameBytes(committed.path, committed.file);
-      session()?.notes.push(...(await openIn(machine, { ...committed, saved })));
+      const saved = !committed.dirty && isSaved(committed, committed.file, false);
+      session()?.notes.push(...(await openIn(machine, { ...committed, saved, context: null })), ...interrupted(halfDone ?? {}));
+      halfDone = null;
       machineVersion = committed.version;
       machineContext = "{}";
     }
+    if (committed.viewed) machine.viewed = viewKey(committed);
     const wanted = JSON.stringify(context);
-    if (wanted === machineContext) return;
+    // Another view would end what the agent left half done.
+    if (halfDone || wanted === machineContext) return;
     // A step without a value, or for something that no longer exists, does not matter.
     for (const step of web.context.restore) if (hasValues(step, context)) await runCommand(step, context).catch(() => {});
     machineContext = wanted;
   }
 
-  const openJobs = async () => (await ask(machine, "jobs")).filter((job) => !at(job, gui.jobFinished)).map((job) => JSON.stringify(job.id));
+  const openJobs = async () => (gui.calls.jobs ? await ask(machine, "jobs") : []).filter((job) => !at(job, gui.jobFinished)).map((job) => JSON.stringify(job.id));
 
   // Commands may go on in the background and change the project at their end (proxies, mask tracking).
   async function settled(before) {
@@ -178,13 +199,22 @@ export async function startBrowser({ gui, name, workDir, host, documents, files,
   }
 
   async function commitMachine(before) {
-    const after = await inspect(machine);
+    let after = await inspect(machine);
+    if (after.none) after = await openBlank(machine);
+    halfDone = unfinished(after);
     context = await machineState();
     machineContext = JSON.stringify(context);
     contextByMachine = true;
-    const same = after.revision === before.revision;
-    if (same && after.path === before.path && after.dirty === before.dirty) return;
-    replaceCommitted(fromMachine(await capture(machine, false)));
+    let same = after.revision === before.revision;
+    if (same && after.path === before.path && after.name === before.name && after.dirty === before.dirty) return;
+    const doc = fromMachine(await capture(machine, false));
+    if (hasTabs) {
+      // Every tab counts its revisions from one: only the content tells a saved document from another one.
+      same = sameBytes(committed.file, doc.file);
+      if (!same && (after.path !== before.path || after.name !== before.name)) switchDraft(doc);
+    }
+    if (!same) editedInPage = false;
+    replaceCommitted({ ...doc, viewed: doc.viewed || (same && committed.viewed) });
     machineVersion = version;
     if (!committed.dirty) personTouched = false;
     if (same && committed.path && !committed.dirty) dropDraft();
@@ -196,9 +226,26 @@ export async function startBrowser({ gui, name, workDir, host, documents, files,
     }
   }
 
+  // This document takes the place in front. A draft stays for when somebody returns to its tab; its content is what they find
+  // there, while names repeat. A document that is in its own file needs none, whatever it has in common with one.
+  function switchDraft({ file, path: docPath, dirty }) {
+    if (draft) drafts.add(draft);
+    draft = (!docPath || dirty) && [...drafts].find((kept) => sameBytes(kept, file)) || null;
+    drafts.delete(draft);
+  }
+
+  // A draft that was opened, or saved over, is the document's own file from now on: it must not go away as a draft.
+  function releaseDraft() {
+    if (!committed.path) return;
+    const own = path.resolve(workDir, committed.path);
+    drafts.delete(own);
+    if (draft === own) draft = null;
+  }
+
   function replaceCommitted(doc) {
     discard(committed);
     committed = { ...doc, untouched: false, version: ++version };
+    releaseDraft();
     tellProject();
   }
 
@@ -271,9 +318,9 @@ export async function startBrowser({ gui, name, workDir, host, documents, files,
     if (leases.size > MAX_LEASES) leases.delete(leases.keys().next().value);
     page.lease = lease;
     page.loading = new Promise((resolve) => (page.isLoaded = resolve));
-    const text = fs.readFileSync(committed.file, "utf8");
+    const text = fs.readFileSync(committed.file, inline ? "base64" : "utf8");
     const { path: file, name: title, dirty } = committed;
-    send(page, { type: "load", lease: lease.id, doc: text, state: { path: file, name: title, dirty }, context, media: mediaIn(text) });
+    send(page, { type: "load", lease: lease.id, doc: text, state: { path: file, name: title, dirty }, context, fit: !committed.viewed && !committed.untouched, media: inline ? [] : mediaIn(text) });
   }
 
   function loaded(page, message) {
@@ -325,41 +372,68 @@ export async function startBrowser({ gui, name, workDir, host, documents, files,
   // -------------------------------------------------------------------------------------------
   // What comes from a page
 
-  /** Takes the person's changes over; with `hold` the page then takes no input until `free`. */
+  /** Takes the person's changes over and returns the state of the page; with `hold` it then takes no input until `free`. */
   async function pull(hold = false) {
     const page = driver;
-    if (!usable(page)) return;
+    if (!usable(page)) return null;
     const change = await question(page, { type: "snapshot", hold });
-    if (change) take(page, change);
+    if (change) await take(page, change);
+    return change?.state ?? null;
   }
 
   // `change` is what differs from the last state acknowledged to the page: { seq, state, doc, context, person }.
-  function take(page, change, lease = page.lease) {
+  async function take(page, change, lease = page.lease) {
     page.seq = change.seq;
     if (change.context && JSON.stringify(change.context) !== JSON.stringify(context)) {
       context = change.context;
       contextByMachine = false;
+      committed.viewed = true;
     }
+    // What the person is in the middle of leaves the version as it is.
+    const { running: command, inside } = change.state;
+    Object.assign(lease.state, { running: command, inside });
     if (!change.doc) return;
     const before = committed;
     const file = path.join(path.dirname(before.file), `copy-${randomUUID()}.${gui.extension}`);
-    fs.writeFileSync(file, change.doc);
+    fs.writeFileSync(file, change.doc, inline ? "base64" : "utf8");
     // Compared within the page: it counts revisions on its own, not like the machine.
     const another = replaced(lease.state, change.state);
+    // A new revision can stand for less than a change of the project, such as another layout in front.
+    if (inline && !another && ["path", "name", "dirty"].every((key) => change.state[key] === lease.state[key]) && sameBytes(before.file, file)) {
+      fs.rmSync(file);
+      lease.state = change.state;
+      return send(page, { type: "ack", seq: change.seq });
+    }
+    if (another && hasTabs) leave(page, before);
     const known = { ...before, draft };
     // It belongs to the project that went away, whose last state must stay in it.
-    if (another) draft = null;
-    replaceCommitted({ ...change.state, file, saved: false });
+    if (another && hasTabs) switchDraft({ ...change.state, file });
+    else if (another) draft = null;
+    editedInPage = true;
+    replaceCommitted({ ...change.state, file, saved: false, viewed: true });
     lease.version = version;
     lease.state = change.state;
     send(page, { type: "ack", seq: change.seq });
     if (change.person) personTouched = true;
     // A path the page chose is not one of this machine yet.
-    if (change.person || (committed.path && committed.path !== before.path)) savePerson(page, before.path);
+    // Another tab with an empty document, or with one that is in its file in /work already, has nothing to save.
+    const isKept = another && hasTabs && !committed.dirty && (!committed.path || (path.isAbsolute(committed.path) && inWork(committed.path) && fs.existsSync(committed.path)));
+    if (!isKept && (change.person || (committed.path && committed.path !== before.path))) await savePerson(page, before.path);
     // Only now the project has its path in /work, or a draft.
     if (change.person) tellAgent(known, another);
     if (!committed.dirty) personTouched = false;
     for (const other of pages) if (other !== page && other.lease) load(other);
+  }
+
+  // The person put another tab in front of `doc`. The page and the machine let go of it, so unsaved work of the agent needs a
+  // file; a draft has the person's work already.
+  function leave(page, doc) {
+    if (!doc.dirty || doc.untouched) return;
+    if (draft && fs.existsSync(draft)) return fs.copyFileSync(doc.file, draft);
+    draft = keepInWork(doc);
+    files.savedForPerson(draft, Date.now());
+    note(page, `The project that was in front is kept in ${draft}.`);
+    session()?.notes.push(`A person put another project in front in the ${name} window; the unsaved state of the one before is kept in ${draft}.`);
   }
 
   // The agent of the session gets it with its next result.
@@ -369,7 +443,7 @@ export async function startBrowser({ gui, name, workDir, host, documents, files,
   }
 
   // Writes the person's work into the project's own file; without one, or when that fails, into a draft in /work.
-  function savePerson(page, knownPath) {
+  async function savePerson(page, knownPath) {
     const start = Date.now();
     const chosen = committed.path;
     // The application in the page can only name files of its own (/projects/…): that becomes a new file in /work.
@@ -377,7 +451,8 @@ export async function startBrowser({ gui, name, workDir, host, documents, files,
     if (chosen) {
       try {
         const target = chosen === knownPath ? chosen : freeFile(path.join(workDir, fileName(chosen)));
-        writeCommitted(target);
+        backUp(target);
+        await writeCommitted(target);
         committed.path = target;
         committed.dirty = false;
         files.savedForPerson(target, start);
@@ -392,7 +467,7 @@ export async function startBrowser({ gui, name, workDir, host, documents, files,
       }
     }
     try {
-      if (draft && fs.existsSync(draft)) writeCommitted(draft);
+      if (draft && fs.existsSync(draft)) await writeCommitted(draft);
       else draft = keepInWork(committed);
       files.savedForPerson(draft, start);
     } catch (err) {
@@ -415,11 +490,26 @@ export async function startBrowser({ gui, name, workDir, host, documents, files,
     draft = null;
   }
 
-  function writeCommitted(target) {
+  const kindOf = (file) => web.files?.[path.extname(file).slice(1).toLowerCase()];
+
+  const digestOf = (file) => createHash("sha256").update(fs.readFileSync(file)).digest("hex");
+
+  // The engines keep the file they save over next to it. So does the person's work, except over what it wrote itself, also in
+  // an earlier window: the original would be lost.
+  function backUp(target) {
+    const { backup } = kindOf(target) ?? {};
+    if (!backup || !fs.existsSync(target) || written.get(target) === digestOf(target)) return;
+    fs.copyFileSync(target, `${target.slice(0, -path.extname(target).length)}.${backup}`);
+  }
+
+  async function writeCommitted(target) {
     const real = fs.existsSync(target) ? fs.realpathSync(target) : target;
-    const incoming = `${real}.workmux-${randomUUID().slice(0, 8)}`;
+    const { convert } = kindOf(target) ?? {};
+    const incoming = `${real}.workmux-${randomUUID().slice(0, 8)}${convert ? path.extname(target) : ""}`;
     try {
-      fs.copyFileSync(committed.file, incoming);
+      if (convert) await promisify(execFile)(cli, fill(convert, { from: committed.file, to: incoming }), { cwd: workDir, env: cliEnv, timeout: CONVERT_MS });
+      else fs.copyFileSync(committed.file, incoming);
+      written.set(target, digestOf(incoming));
       fs.renameSync(incoming, real);
     } finally {
       fs.rmSync(incoming, { force: true });
@@ -427,7 +517,7 @@ export async function startBrowser({ gui, name, workDir, host, documents, files,
   }
 
   // The application in the page runs and can be seen, for the first time or again.
-  function hello(page, message) {
+  async function hello(page, message) {
     if (closed || !pages.has(page) || page.away) return;
     page.app = true;
     const lease = leases.get(message.lease);
@@ -440,7 +530,7 @@ export async function startBrowser({ gui, name, workDir, host, documents, files,
       page.isLoaded();
       const known = contextByMachine;
       send(page, { type: "resume", lease: lease.id, context: known ? context : null });
-      if (page === driver) take(page, { ...message, context: known ? null : message.context });
+      if (page === driver) await take(page, { ...message, context: known ? null : message.context });
       // Its last change was saved after it went away.
       if (message.clean && committed.path && !committed.dirty && (message.state.dirty || message.state.path !== committed.path)) adopt(page);
       return;
@@ -448,7 +538,7 @@ export async function startBrowser({ gui, name, workDir, host, documents, files,
     if (work) {
       const start = Date.now();
       const doc = { name: message.state.name, file: path.join(path.dirname(committed.file), `copy-${randomUUID()}.${gui.extension}`) };
-      fs.writeFileSync(doc.file, message.doc);
+      fs.writeFileSync(doc.file, message.doc, inline ? "base64" : "utf8");
       const file = keepInWork(doc);
       discard(doc);
       files.savedForPerson(file, start);
@@ -466,12 +556,13 @@ export async function startBrowser({ gui, name, workDir, host, documents, files,
     if (!usable(page)) load(page);
   }
 
-  // A .fcproj the person added from their device, now in /work.
+  // A project the person added from their device, now in /work.
   async function openForPerson(page, file) {
     if (page !== driver) return;
     host.resolveInWork(file, "project");
     await pull(true);
-    const kept = committed.dirty && !committed.untouched ? keepInWork(committed) : null;
+    if (hasTabs) leave(page, committed);
+    const kept = !hasTabs && committed.dirty && !committed.untouched ? keepInWork(committed) : null;
     if (kept) note(page, `The project that was open is kept in ${kept}.`);
     const known = { ...committed, draft: kept ?? draft };
     try {
@@ -481,7 +572,7 @@ export async function startBrowser({ gui, name, workDir, host, documents, files,
     } finally {
       sendAll({ type: "free" });
     }
-    draft = null; // it belongs to the project that went away
+    if (!hasTabs) draft = null; // it belongs to the project that went away
     tellAgent(known, true);
   }
 
@@ -495,10 +586,11 @@ export async function startBrowser({ gui, name, workDir, host, documents, files,
     const tell = (message) => sendAll({ type: "export", path: file, ...message });
     try {
       const { id, client } = await withMachine(async () => {
-        const started = await runCommand(step, { path: file });
-        return { id: started[gui.jobStarted], client: machine };
+        if (!gui.calls.jobs) tell({});
+        const started = await runCommand(step, { path: file }, gui.calls.jobs ? undefined : EXPORT_MS);
+        return { id: started?.[gui.jobStarted], client: machine };
       });
-      for (;;) {
+      while (gui.calls.jobs) {
         if (machine !== client) throw new Error("the engine ended");
         const job = (await ask(machine, "jobs")).find((j) => j.id === id);
         if (!job) throw new Error("the export is gone");
@@ -598,7 +690,7 @@ export async function startBrowser({ gui, name, workDir, host, documents, files,
         return queued(() => {
           if (closed || lease.tainted || lease.version !== version || message.seq <= page.seq) return;
           // A page that went away while this waited counts, one that somebody took the control from does not.
-          if (page === driver || page.lease !== lease) take(page, message, lease);
+          if (page === driver || page.lease !== lease) return take(page, message, lease);
         });
       }
       case "reload":
@@ -639,8 +731,9 @@ export async function startBrowser({ gui, name, workDir, host, documents, files,
       pages.delete(page);
       lose(page, "its connection ended");
     });
-    const { api, commands, context: described } = web;
-    send(page, { type: "welcome", api, commands, context: described, state: gui.state, extension: gui.extension });
+    const { api, commands: steps } = web;
+    const described = web.context && { inspect: steps.inspect, keys: gui.context?.keys, ...web.context };
+    send(page, { type: "welcome", api, commands: steps, context: described, state: { ...gui.state, ...gui.windowState, inside: gui.context?.inside }, extension: gui.extension, projects: Object.keys(web.files ?? { [gui.extension]: {} }), noDocument: gui.noDocument, jobs: Boolean(gui.calls.jobs) });
     send(page, projectMessage());
     tellRoles();
   }
@@ -650,10 +743,13 @@ export async function startBrowser({ gui, name, workDir, host, documents, files,
 
   // Where a call runs: `direct` asks the machine about its jobs, `output` only writes files there, `machine` may change
   // the project there (files, and what the browser cannot do), `page` is everything else.
-  function placeOf({ name: tool, arguments: args = {} }) {
+  function placeOf(params) {
+    const { name: tool, arguments: args = {} } = params;
+    // Text can hold several commands, and one for an output asks for its parameters.
+    if (commands.isTyped(params)) return commands.hasCode(params) || commands.words(params).some((id) => listed([...web.machine, ...web.outputs], id)) ? "machine" : "page";
     const steps = Array.isArray(args.steps) ? args.steps : [args];
     const places = steps.map((step) => {
-      const names = [tool, step?.id];
+      const names = [tool, commands.stepName(step)];
       if (names.some((n) => listed(web.direct, n))) return "direct";
       if (names.some((n) => listed(web.outputs, n))) return "output";
       return names.some((n) => listed(web.machine, n)) || host.namesFile(step) ? "machine" : "page";
@@ -662,6 +758,8 @@ export async function startBrowser({ gui, name, workDir, host, documents, files,
     if (places.every((place) => place === "direct" || place === "output")) return "output";
     return places.every((place) => place === "page") ? "page" : "machine";
   }
+
+  const undoes = (params) => Boolean(web.undo) && [commands.stepName(params.arguments), ...commands.words(params)].some((id) => web.undo.includes(id));
 
   async function engineCall(request, schema, options) {
     const { client } = machine;
@@ -679,7 +777,10 @@ export async function startBrowser({ gui, name, workDir, host, documents, files,
     running = page;
     page.busy = true;
     try {
-      bridge ??= await ui.startBridge(control);
+      if (!bridge) {
+        bridge = await ui.startBridge(control);
+        bridge.control = async (method, params) => (await question(running, { type: "request", method, params }))?.result;
+      }
       const result = await work();
       return page.lease === lease ? result : LOST;
     } catch (err) {
@@ -699,12 +800,16 @@ export async function startBrowser({ gui, name, workDir, host, documents, files,
     options?.signal?.throwIfAborted();
     const dialog = usable(driver) ? await inPage(driver, () => ui.openDialog(bridge)) : null;
     if (dialog && dialog !== LOST) return textResult(ui.dialogText(dialog));
-    await pull(hold);
-    if (!ui.discards(params.arguments, [...gui.discardCommands, ...web.discardCommands])) return null;
+    const shown = await pull(hold);
+    if (shown?.inside?.length) return textResult(insideText(shown.inside));
+    if (shown?.running && commands.isTyped(params)) return textResult(ui.typingText(shown.running));
+    if (!ui.discards(params, [...gui.discardCommands, ...web.discardCommands])) return null;
     if (personTouched && committed.dirty) return textResult(ui.discardText);
-    draft = null; // it belongs to the project that goes away
+    if (!hasTabs) draft = null; // it belongs to the project that goes away
     return null;
   }
+
+  const insideText = (part) => `A person is editing ${JSON.stringify(part)} inside the project in the ${name} window, and your call would land in it or end it. Nothing was done. Ask them to finish, then repeat the call.`;
 
   // LOST when there is no page to run it in, or it went away before the result was committed.
   async function pageCall(request, schema, options) {
@@ -714,14 +819,18 @@ export async function startBrowser({ gui, name, workDir, host, documents, files,
     if (refusal) return refusal;
     if (!usable(driver)) return LOST;
     const page = driver;
+    const { running: typing } = page.lease.state;
     return inPage(page, async () => {
       const commit = async () => {
         const change = await question(page, { type: "snapshot" });
-        if (change) take(page, change);
+        if (!change) return;
+        // Left half done, the call would go on in a page that can go away any time. It is not taken over, see LOST.
+        if (change.state.inside?.length || (change.state.running && change.state.running !== typing)) return load(page);
+        await take(page, change);
       };
       try {
         const answer = await bridge.client.request(request, schema, options);
-        const cancelled = await ui.cancelledDialog(bridge, answer);
+        const cancelled = await ui.cancelledDialog(bridge, request.params, answer);
         await commit();
         return cancelled ?? answer;
       } catch (err) {
@@ -744,7 +853,7 @@ export async function startBrowser({ gui, name, workDir, host, documents, files,
     const place = placeOf(request.params);
     if (place === "direct" && machine) return engineCall(request, schema, options);
     if (place === "output") return withMachine(() => engineCall(request, schema, options));
-    if (place === "page") {
+    if (place === "page" && !halfDone && (editedInPage || !undoes(request.params))) {
       const result = await queue(() => pageCall(request, schema, options));
       if (result !== LOST) return result;
     }

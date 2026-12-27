@@ -10,7 +10,7 @@ import path from "node:path";
 import { gunzipSync, gzipSync } from "node:zlib";
 
 import { FakePage } from "./fake-page.mjs";
-import { EDITOR, TOKEN, VIEWER, WEB, delay, running, socket, waitFor, withPlugin as withAnyPlugin } from "./plugin.mjs";
+import { EDITOR, TOKEN, VIEWER, WEB, choose, delay, running, socket, waitFor, withPlugin as withAnyPlugin } from "./plugin.mjs";
 
 const SCRIPT = "window.start();";
 const WASM = Buffer.from("\0asm and the rest");
@@ -525,16 +525,6 @@ describe("several pages and roles", () => {
     assert.deepEqual(projects(plugin), ["p.fake"]);
   }));
 });
-
-const choose = async (plugin, version) => {
-  const ws = await socket(plugin, "status");
-  await ws.first;
-  let status = null;
-  ws.on("message", (data) => (status = JSON.parse(data)));
-  ws.send(version);
-  await waitFor(() => status?.version === version && status.state === "open", `the ${version} version`);
-  ws.terminate();
-};
 
 describe("the two versions", () => {
   for (const kind of ["saved", "unsaved", "unnamed"]) {

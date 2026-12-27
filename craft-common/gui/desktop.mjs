@@ -7,11 +7,13 @@ import fs from "node:fs";
 import http from "node:http";
 import net from "node:net";
 import path from "node:path";
+import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
 
 const CONF = path.join(path.dirname(fileURLToPath(import.meta.url)), "conf");
 const START_TIMEOUT_MS = 30_000;
 const SOUND_TIMEOUT_MS = 5_000;
+const CONTROL_TIMEOUT_MS = 20_000;
 const SINK = "window";
 
 const delay = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -124,6 +126,7 @@ export class Desktop {
     fs.mkdirSync(this.runDir, { recursive: true, mode: 0o700 });
     writeSettings(this.home, gui.settings ?? {});
     this.port = await freePort();
+    // An application without `tokenEnv` makes its own and leaves it for the bridge in XDG_RUNTIME_DIR.
     this.token = randomBytes(32).toString("hex");
     this.#proxy = await startProxy(gui.blockedHosts ?? []);
     const proxyUrl = `http://127.0.0.1:${this.#proxy.address().port}`;
@@ -167,9 +170,29 @@ export class Desktop {
     });
 
     const args = [...gui.args, ...appArgs].map((a) => a.replace("{port}", this.port));
-    this.app = this.#spawn(gui.command, gui.command, args, { ...this.env, [gui.bridge.tokenEnv]: this.token });
+    this.app = this.#spawn(gui.command, gui.command, args, { ...this.env, ...(gui.bridge.tokenEnv && { [gui.bridge.tokenEnv]: this.token }) });
     await this.#until(this.app, () => canConnect({ port: this.port, host: "127.0.0.1" }));
     for (const child of [x, this.app]) child.gone.then((reason) => this.#stopping || this.onexit(reason));
+  }
+
+  /** A request of the application's control protocol, past its CLI. */
+  async control(method, params) {
+    const { tokenFile } = this.gui.bridge;
+    const token = tokenFile ? fs.readFileSync(path.join(this.runDir, tokenFile.replace("{port}", this.port)), "utf8").trim() : this.token;
+    const socket = net.connect(this.port, "127.0.0.1");
+    try {
+      const line = await new Promise((resolve, reject) => {
+        socket.setTimeout(CONTROL_TIMEOUT_MS, () => reject(new Error(`${method}: no answer`)));
+        socket.once("error", reject).once("close", () => reject(new Error(`${method}: the connection ended`)));
+        createInterface({ input: socket }).once("line", resolve);
+        socket.write(`${JSON.stringify({ id: 1, token, method, params })}\n`);
+      });
+      const { ok, result, error } = JSON.parse(line);
+      if (!ok) throw new Error(`${method}: ${error}`);
+      return result;
+    } finally {
+      socket.destroy();
+    }
   }
 
   /** Pids of the application's open file dialogs: zenity is its child in the same process group. */

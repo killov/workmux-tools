@@ -72,6 +72,69 @@ export const TABS = {
   discardCommands: ["new", "open", "recover"],
 };
 
+// An application with documents in tabs, a command line and its token in a file, whose page takes and gives documents as
+// bytes (fake-inline-engine.mjs).
+const execute = (command, params = {}) => tool("execute", { command, params });
+export const INLINE = {
+  port: 8081,
+  command: "fakecraft",
+  args: ["--control", "{port}", "--inline"],
+  bridge: { args: ["--bridge", "127.0.0.1:{port}"], tokenFile: "fakecraft-control-{port}.token" },
+  extension: "fake",
+  crashCopies: { dir: "autosave", name: "^(.+)_\\d+\\.sv$" },
+  calls: {
+    inspect: [tool("inspect"), execute("time"), execute("variable")],
+    inspectWindow: [tool("inspect"), tool("ui")],
+    read: execute("read"),
+    open: tool("open", { path: "{path}" }),
+    openAsNew: execute("open_as_new", { path: "{path}", name: "{name}" }),
+    markDirty: execute("touch"),
+    new: execute("new"),
+    close: execute("close"),
+    switch: execute("switch", { index: "{index}" }),
+    ui: tool("ui"),
+    dismiss: [{ method: "ui.key", params: { key: "escape" } }],
+  },
+  state: { path: "results.0.path", name: "results.0.title", dirty: "results.0.dirty", revision: "results.1.message", running: "results.2.value" },
+  windowState: { revision: "results.1.session.documents.*.revision", running: "results.1.session.running", tab: "results.1.session.documents.*.index" },
+  sameDocument: ["path", "name"],
+  noDocument: "no document open",
+  trustDirty: true,
+  untouchedRevision: 1,
+  untouchedName: "Untitled1",
+  context: { keys: { space: "results.0.space" }, inside: "results.0.inside", restore: [execute("set_space", { space: "{space}" })] },
+  dialogs: ["dialog"],
+  typed: { tools: { command_line: "text" }, list: tool("list_commands"), code: "\\(" },
+  openCommands: ["open", "new", "switch"],
+  discardCommands: ["close"],
+  web: {
+    sha256: "0".repeat(64),
+    api: "fakecraft",
+    commands: {
+      inspect: [{ method: "inspect" }, { method: "ui" }],
+      read: [{ id: "read" }],
+      new: [{ id: "new" }],
+      close: [{ id: "close" }],
+      open: [{ id: "open", params: { data: "{data}", name: "{name}" } }],
+      saveAs: [{ id: "save", params: { path: "{path}" } }],
+      openAsNew: [{ id: "open_as_new", params: { data: "{data}", name: "{name}" } }],
+      markDirty: [{ id: "touch" }],
+    },
+    context: { restore: [{ id: "set_space", params: { space: "{space}" } }] },
+    files: { fake: { backup: "fake.bak" }, own: { backup: "bak", convert: ["convert", "{from}", "{to}"] } },
+    run: tool("execute", { command: "{id}", params: "{params}" }),
+    export: { steps: [{ id: "export", params: { path: "{path}" } }], extension: "out" },
+    direct: [],
+    outputs: ["export", "print"],
+    machine: ["open", "new", "close", "switch", "save", "edit_inside"],
+    undo: ["undo"],
+    discardCommands: [],
+  },
+};
+
+// The arguments that give the fake CLI the engine of another application than GUI's.
+const ENGINE_ARGS = new Map([[TABS, ["--tabs"]], [INLINE, ["--inline"]]]);
+
 // The version in the browser, for plugins started with `web: WEB`.
 export const WEB = {
   sha256: "0".repeat(64),
@@ -115,14 +178,14 @@ export const running = (dir, name) =>
     .filter(Boolean)
     .map(Number);
 
-export async function startPlugin({ prepare, env = {}, web, gui = GUI } = {}) {
+export async function startPlugin({ prepare, env = {}, gui = GUI, web = gui.web } = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "fakewindow-"));
   const work = path.join(dir, "work");
   const state = path.join(dir, "state");
   fs.writeFileSync(path.join(dir, "server.mjs"), renderBlocks(fs.readFileSync(path.join(COMMON, "server.mjs"), "utf8"), ["gui"]));
   fs.symlinkSync(path.join(COMMON, "node_modules"), path.join(dir, "node_modules"));
   fs.symlinkSync(path.join(COMMON, "gui"), path.join(dir, "gui"));
-  fs.writeFileSync(path.join(dir, "craft.json"), JSON.stringify({ app: "fakecraft", name: "FakeCraft", hideTools: ["^ui$"], callTimeoutMs: 10_000, mcpArgs: gui === TABS ? ["--tabs"] : [], gui: { ...gui, web } }));
+  fs.writeFileSync(path.join(dir, "craft.json"), JSON.stringify({ app: "fakecraft", name: "FakeCraft", hideTools: ["^ui$"], callTimeoutMs: 10_000, mcpArgs: ENGINE_ARGS.get(gui) ?? [], gui: { ...gui, web } }));
   for (const d of ["bin", "work", "state"]) fs.mkdirSync(path.join(dir, d));
   for (const name of ["fakecraft-cli", "fakecraft", "Xvnc", "openbox", "pulseaudio", "parec"]) fs.symlinkSync(FAKE, path.join(dir, "bin", name));
   // The window looks for a process of this name.
@@ -238,6 +301,17 @@ export const socket = (plugin, name, headers = EDITOR, onMessage) =>
     if (onMessage) ws.on("message", onMessage);
     ws.once("open", () => resolve(ws)).once("unexpected-response", (_req, res) => reject(new Error(`HTTP ${res.statusCode}`))).once("error", reject);
   });
+
+/** The person picks a version of the window. */
+export const choose = async (plugin, version) => {
+  const ws = await socket(plugin, "status");
+  await ws.first;
+  let status = null;
+  ws.on("message", (data) => (status = JSON.parse(data)));
+  ws.send(version);
+  await waitFor(() => status?.version === version && status.state === "open", `the ${version} version`);
+  ws.terminate();
+};
 
 export const HANDSHAKE = Buffer.concat([Buffer.from("RFB 003.008\n"), Buffer.from([1, 1])]);
 export const KEY = Buffer.from([4, 1, 0, 0, 0, 0, 0, 0x61]);

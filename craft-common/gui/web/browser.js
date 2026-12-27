@@ -24,7 +24,9 @@ const SNAPSHOT = "workmux-state";
 
 const delay = (ms) => new Promise((r) => setTimeout(r, ms));
 const within = (promise, ms, what) => Promise.race([promise, delay(ms).then(() => Promise.reject(Object.assign(new Error(`${what} took too long`), { late: true })))]);
-const at = (object, keys) => keys.split(".").reduce((o, k) => o?.[k], object);
+// The step `*` is the item of a list that is `active`.
+const at = (object, keys) => keys.split(".").reduce((o, k) => (k === "*" ? o?.find?.((item) => item.active) : o?.[k]), object);
+const baseName = (path) => path.split("/").at(-1);
 const quoted = JSON.stringify;
 
 function fill(template, values) {
@@ -60,7 +62,8 @@ export function start({ status, changed }) {
   let lease = null; // of the state the server gave this page; null while the page counts for nothing
   let lastLease = null;
   let newest = null; // the last `load` that arrived
-  let aliases = new Map(); // path on the machine -> { id, alias } of a media file known to the application
+  let aliases = new Map(); // path on the machine -> { id, alias } of a file the application knows under another name
+  const ours = []; // names of files the application hands over because this page told it to save, not the person
   let acked = null; // version of the state the server has
   let known = null; // version of the state up to which it is known who changed it
   let person = false; // a person changed something since `acked`
@@ -94,18 +97,36 @@ export function start({ status, changed }) {
   // -------------------------------------------------------------------------------------------
   // The application
 
-  const run = (command, values = {}) => within(app.execute(command.id, fill(command.params ?? {}, values)), REQUEST_MS, command.id);
+  // A step is a command, or with `method` a request of the control protocol.
+  function run({ id, method, params = {} }, values = {}) {
+    const filled = fill(params, values);
+    return within(method ? app.request(method, filled) : app.execute(id, filled), REQUEST_MS, method ?? id);
+  }
+
+  // The answer of one step, or {results} of several.
   const runAll = async (commands, values) => {
-    let result;
-    for (const command of commands) result = await run(command, values);
-    return result;
+    const results = [];
+    for (const command of commands) results.push(await run(command, values));
+    return results.length > 1 ? { results } : results[0];
   };
 
-  const versionOf = (state) => `${state.revision} ${state.path} ${state.dirty}`;
+  // The project is a tab among others, and moves as bytes.
+  const inline = () => Boolean(web.commands.read);
+
+  const versionOf = (state) => `${state.revision} ${state.path} ${state.dirty} ${state.name}`;
 
   async function inspect() {
-    const answer = await runAll(web.commands.inspect);
-    return Object.fromEntries(["path", "name", "revision", "dirty"].map((key) => [key, at(answer, web.state[key])]));
+    const answer = await runAll(web.commands.inspect).catch((err) => {
+      if (web.noDocument && err.message.includes(web.noDocument)) return null;
+      throw err;
+    });
+    if (!answer) {
+      // The person closed the last tab.
+      await runAll(web.commands.new);
+      return inspect();
+    }
+    const state = Object.fromEntries(["path", "name", "revision", "dirty", "running", "inside", "tab"].filter((key) => web.state[key]).map((key) => [key, at(answer, web.state[key])]));
+    return inline() ? JSON.parse(toMachine(quoted(state))) : state;
   }
 
   // Empty when there is nothing to describe, e.g. no open sequence.
@@ -125,6 +146,7 @@ export function start({ status, changed }) {
   const toApp = (text) => [...aliases].reduce((t, [path, { alias }]) => t.replaceAll(quoted(path), quoted(alias)), text);
 
   async function documentText() {
+    if (inline()) return at(await runAll(web.commands.read), "data");
     const path = `/workmux/${SNAPSHOT}.${web.extension}`;
     await runAll(web.commands.saveCopy, { path });
     return toMachine(new TextDecoder().decode(await within(app.readFile(path), REQUEST_MS, "reading the project")));
@@ -161,14 +183,12 @@ export function start({ status, changed }) {
     loading = true;
     veil();
     try {
-      for (const entry of message.media) if (aliases.get(entry.path)?.id !== entry.id) await addMedia(entry);
-      const { path, name, dirty } = message.state;
-      const file = new frame.contentWindow.File([toApp(message.doc)], `${SNAPSHOT}.${web.extension}`);
-      await within(app.openProject(file), LOAD_MS, "opening the project");
-      if (path) await runAll(web.commands.saveAs, { path });
-      else await runAll(web.commands.openAsNew, { path: (await inspect()).path, name });
-      if (dirty) await runAll(web.commands.markDirty);
+      if (inline()) await openInline(message);
+      else await openProject(message);
+      if (message.state.dirty) await runAll(web.commands.markDirty);
       await restore(message.context);
+      // Nobody has seen this project yet, its view can be anywhere.
+      if (message.fit && web.commands.fit) await runAll(web.commands.fit);
       const loaded = await inspect();
       settle(loaded);
       lastLease = message.lease;
@@ -182,6 +202,36 @@ export function start({ status, changed }) {
     }
   }
 
+  async function openProject({ doc, media, state: { path, name } }) {
+    for (const entry of media) if (aliases.get(entry.path)?.id !== entry.id) await addMedia(entry);
+    const file = new frame.contentWindow.File([toApp(doc)], `${SNAPSHOT}.${web.extension}`);
+    await within(app.openProject(file), LOAD_MS, "opening the project");
+    if (path) await saveAs(path);
+    else await runAll(web.commands.openAsNew, { path: (await inspect()).path, name });
+  }
+
+  // Takes the place of the tab in front. Tabs the person opened next to it stay.
+  async function openInline({ doc: data, state: { path, name, dirty } }) {
+    // A page that has just started has none.
+    if (lastLease !== null) await runAll(web.commands.close);
+    if (!path) return runAll(dirty ? web.commands.openAsNew : web.commands.open, { data, name });
+    await runAll(web.commands.open, { data, name: baseName(aliasOf(path)) });
+    await saveAs(path);
+  }
+
+  // The application can read a file of another kind, but only write its own: it knows this one under a name of its own.
+  function aliasOf(path) {
+    if (!inline() || path.endsWith(`.${web.extension}`)) return path;
+    for (const known of [path, baseName(path)]) aliases.set(known, { alias: `${known}.${web.extension}` });
+    return aliases.get(path).alias;
+  }
+
+  function saveAs(path) {
+    const alias = aliasOf(path);
+    if (inline()) ours.push(baseName(alias));
+    return runAll(web.commands.saveAs, { path: alias });
+  }
+
   // The server and the page have the same state from now on.
   function settle(state) {
     acked = known = versionOf(state);
@@ -191,7 +241,7 @@ export function start({ status, changed }) {
 
   async function adopt({ path }) {
     const [revision] = (acked ?? "").split(" ");
-    await runAll(web.commands.saveAs, { path });
+    await saveAs(path);
     const state = await inspect();
     // Something the person did meanwhile is newer than what was saved.
     if (String(state.revision) === revision) return settle(state);
@@ -324,13 +374,28 @@ export function start({ status, changed }) {
       changed();
       step(hello);
     } else if (type === `${web.api}:save`) saved(event.data);
+    else if (type === `${web.api}:failed`) fail(`The application did not start: ${event.data.error}.`);
   }
 
   // The application hands over every file it writes. The project itself is taken as a change, everything else goes to
   // /work.
   function saved({ name, saveAs, bytes }) {
     if (name === `${SNAPSHOT}.${web.extension}`) return;
+    if (inline()) {
+      const mine = ours.indexOf(name);
+      if (mine >= 0) return ours.splice(mine, 1);
+      // Only the application knows whether it saved the project or exported it.
+      return step(async () => {
+        const { path } = await inspect();
+        if (path && baseName(aliasOf(path)) === name) return check();
+        store(name, bytes);
+      });
+    }
     if (name.endsWith(`.${web.extension}`) && (saveAs || name === project?.path?.split("/").at(-1))) return step(check);
+    store(name, bytes);
+  }
+
+  function store(name, bytes) {
     if (role.driver) upload(new File([bytes], name)).then(({ path }) => say(`Saved as ${path}.`), (err) => say(`${name} was not saved: ${err.message}`));
   }
 
@@ -382,7 +447,7 @@ export function start({ status, changed }) {
       case "note":
         return say(message.text);
       case "export":
-        exportText = message.error ? `Export failed: ${message.error}` : message.done ? `Exported to ${message.path}` : `Exporting ${message.path.split("/").at(-1)} ${Math.round(100 * (message.progress ?? 0))} %`;
+        exportText = message.error ? `Export failed: ${message.error}` : message.done ? `Exported to ${message.path}` : `Exporting ${baseName(message.path)}${web.jobs ? ` ${Math.round(100 * (message.progress ?? 0))} %` : "…"}`;
         return changed();
       case "uploaded": {
         const waiting = uploads.get(message.upload);
@@ -456,8 +521,8 @@ export function start({ status, changed }) {
       try {
         say(`Uploading ${file.name}…`);
         const entry = await upload(file);
-        if (entry.name.toLowerCase().endsWith(`.${web.extension}`)) send({ type: "open", path: entry.path });
-        else {
+        if (web.projects.some((ending) => entry.name.toLowerCase().endsWith(`.${ending}`))) send({ type: "open", path: entry.path });
+        else if (!inline()) {
           step(async () => {
             await addMedia(entry);
             lastInput = Date.now();

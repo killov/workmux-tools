@@ -4,7 +4,8 @@
 //   fakecraft --control <port> …               the desktop app; a person's steps come as JSON lines on $HOME/person. With a
 //                                              real display "main window" shows one (desktop.test.mjs)
 //   Xvnc, openbox, pulseaudio, parec           just enough to be started, connected to and stopped
-// With --tabs both have the engine of fake-tabs-engine.mjs. The CLI talks to the app like FilmCraft's: {id, token, method, params} -> {id, ok, result | error}, one line each.
+//   fakecraft-cli convert <from> <to>          a document in the format of the other extension
+// With --tabs both have the engine of fake-tabs-engine.mjs, with --inline that of fake-inline-engine.mjs and the token in a file. The CLI talks to the app like FilmCraft's: {id, token, method, params} -> {id, ok, result | error}, one line each.
 
 import { spawn } from "node:child_process";
 import fs from "node:fs";
@@ -13,25 +14,31 @@ import path from "node:path";
 import { createInterface } from "node:readline";
 
 import { Engine } from "./fake-engine.mjs";
+import { InlineEngine, decode, encode } from "./fake-inline-engine.mjs";
 import { TabsEngine } from "./fake-tabs-engine.mjs";
 
 const me = path.basename(process.argv[1]);
 const args = process.argv.slice(2);
 const option = (name) => (args.includes(name) ? args[args.indexOf(name) + 1] : undefined);
 
-const newEngine = (inWindow) => (args.includes("--tabs") ? new TabsEngine({ inWindow, root: option("--automation-write-root") }) : new Engine(inWindow));
+function newEngine(inWindow) {
+  if (args.includes("--inline")) return new InlineEngine(inWindow);
+  return args.includes("--tabs") ? new TabsEngine({ inWindow, root: option("--automation-write-root") }) : new Engine(inWindow);
+}
+const tokenFile = (port) => path.join(process.env.XDG_RUNTIME_DIR, `fakecraft-control-${port}.token`);
 
-const TOOLS = ["inspect", "add", "save", "save_copy", "open", "new_from", "mark_dirty", "write", "new_project", "open_demo", "export", "jobs", "ui", "dismiss", "set_cursor", "run", "batch", "autosave", "recover", "new", "undo", "edit_inside"];
+const TOOLS = ["inspect", "add", "save", "save_copy", "open", "new_from", "mark_dirty", "write", "new_project", "open_demo", "export", "jobs", "ui", "dismiss", "set_cursor", "run", "batch", "autosave", "recover", "new", "undo", "edit_inside", "execute", "command_line", "list_commands"];
 
 // Like FilmCraft's CLI: a connection for the request, and the whole request once more when that connection fails.
 async function bridge(host, port, method, params) {
+  const token = process.env.FAKECRAFT_CONTROL_TOKEN ?? fs.readFileSync(tokenFile(port), "utf8");
   for (let attempt = 0; ; attempt++) {
     const socket = net.connect(port, host);
     try {
       const line = await new Promise((resolve, reject) => {
         socket.on("error", reject).on("close", () => reject(new Error("closed")));
         createInterface({ input: socket }).once("line", resolve);
-        socket.write(`${JSON.stringify({ id: attempt, token: process.env.FAKECRAFT_CONTROL_TOKEN, method, params })}\n`);
+        socket.write(`${JSON.stringify({ id: attempt, token, method, params })}\n`);
       });
       const { ok, result, error } = JSON.parse(line);
       if (ok) return result;
@@ -68,7 +75,8 @@ async function cli() {
       if (name === "batch") {
         result = [];
         for (const step of params.steps) result.push(await run(step.id, step.params).catch((err) => ({ error: err.message })));
-      } else result = name === "run" ? await run(params.id, params.params) : await run(name, params);
+      } else if (name === "execute") result = await run(params.command, params.params);
+      else result = name === "run" ? await run(params.id, params.params) : await run(name, params);
       return { content: [{ type: "text", text: JSON.stringify(result) }] };
     } catch (err) {
       return { content: [{ type: "text", text: err.message }], isError: true };
@@ -79,12 +87,13 @@ async function cli() {
 
 function app() {
   const engine = newEngine(true);
-  const { HOME, FAKECRAFT_CONTROL_TOKEN } = process.env;
+  const { HOME, FAKECRAFT_CONTROL_TOKEN = "of the application" } = process.env;
+  if (args.includes("--inline")) fs.writeFileSync(tokenFile(option("--control")), FAKECRAFT_CONTROL_TOKEN);
   if (args.includes("--recover")) {
     const session = JSON.parse(fs.readFileSync(path.join(HOME, "recovery", "workmux", "session.json"), "utf8"));
     engine.load(path.join(HOME, "recovery", "workmux", "snapshot.fake"), session.projectPath);
     engine.dirty = true;
-  } else if (!args.includes("--empty") && !args.includes("--tabs")) engine.load(args.at(-1));
+  } else if (!args.includes("--empty") && !args.includes("--tabs") && !args.includes("--inline")) engine.load(args.at(-1));
 
   const lines = (socket, answer) => createInterface({ input: socket }).on("line", async (line) => socket.write(`${JSON.stringify(await answer(JSON.parse(line)))}\n`));
   net
@@ -114,6 +123,7 @@ if ("WORKMUX_UI_TOKEN" in process.env) {
 const listen = (file) => net.createServer((socket) => socket.on("error", () => {}).on("data", (d) => fs.appendFileSync(`${file}.received`, d))).listen(file);
 
 if (args[0] === "--version") console.log("fakecraft-cli 0.0.0");
+else if (args[0] === "convert" && !process.env.WORKMUX_UI_TOKEN) fs.writeFileSync(args[2], encode(decode(fs.readFileSync(args[1])), path.extname(args[2])));
 else if (me === "fakecraft-cli") await cli();
 else if (me === "fakecraft") app();
 else if (me === "Xvnc") {

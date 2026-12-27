@@ -11,5 +11,156 @@
   "hideTools": [],
   "callTimeoutMs": 300000,
   "engineRoots": false,
-  "base64Keys": ["data"]
+  "base64Keys": ["data"],
+  "fileKeys": ["patternFile"],
+  "gui": {
+    "port": 8081,
+    "command": "cadcraft",
+    "args": ["--control", "{port}"],
+    "bridge": { "args": ["--connect", "127.0.0.1:{port}"], "tokenFile": "cadcraft-control-{port}.token" },
+    "extension": "dxf",
+    "crashCopies": { "dir": ".config/cadcraft/autosave", "name": "^(.+)_[^_]+_\\d+\\.sv\\$$" },
+    "calls": {
+      "inspect": [
+        { "name": "inspect_drawing", "arguments": { "entities": false } },
+        { "name": "execute", "arguments": { "command": "time", "params": {} } },
+        { "name": "execute", "arguments": { "command": "lisp", "params": { "code": "(getvar \"CMDNAMES\")" } } }
+      ],
+      "inspectWindow": [
+        { "name": "inspect_drawing", "arguments": { "entities": false } },
+        { "name": "ui_inspect", "arguments": {} }
+      ],
+      "read": { "name": "execute", "arguments": { "command": "document.bytes", "params": { "format": "dxf" } } },
+      "open": { "name": "open", "arguments": { "path": "{path}" } },
+      "openAsNew": { "name": "execute", "arguments": { "command": "recover", "params": { "path": "{path}", "copy": true, "title": "{name}" } } },
+      "markDirty": { "name": "execute", "arguments": { "command": "regen", "params": {} } },
+      "new": { "name": "execute", "arguments": { "command": "new", "params": {} } },
+      "close": { "name": "execute", "arguments": { "command": "close", "params": {} } },
+      "switch": { "name": "execute", "arguments": { "command": "document.switch", "params": { "index": "{index}" } } },
+      "fit": { "name": "execute", "arguments": { "command": "zoom.extents", "params": {} } },
+      "prepare": { "name": "execute", "arguments": { "command": "setvar", "params": { "name": "SAVETIME", "value": 1 } } },
+      "ui": { "name": "ui_inspect", "arguments": {} },
+      "dismiss": [
+        { "method": "ui.key", "params": { "key": "escape" } },
+        { "name": "execute", "arguments": { "command": "ui.dialog.close", "params": {} } }
+      ]
+    },
+    "state": {
+      "path": "results.0.path",
+      "name": "results.0.title",
+      "dirty": "results.0.dirty",
+      "items": "results.0.entityCount",
+      "revision": "results.1.message",
+      "running": "results.2.value"
+    },
+    "windowState": {
+      "revision": "results.1.session.documents.*.revision",
+      "running": "results.1.session.running",
+      "tab": "results.1.session.documents.*.index"
+    },
+    "sameDocument": ["path", "name", "items"],
+    "noDocument": "no drawing open",
+    "trustDirty": true,
+    "untouchedRevision": 1,
+    "untouchedName": "Drawing1",
+    "context": {
+      "keys": { "space": "results.0.space", "center": "results.0.view.center", "height": "results.0.view.height", "selection": "results.0.selection" },
+      "inside": "results.0.blockEditor",
+      "restore": [
+        { "name": "execute", "arguments": { "command": "layout.set", "params": { "name": "{space}" } } },
+        { "name": "execute", "arguments": { "command": "view.set", "params": { "center": "{center}", "height": "{height}" } } },
+        { "name": "execute", "arguments": { "command": "select", "params": { "handles": "{selection}" } } }
+      ]
+    },
+    "dialogs": ["closePrompt", "ui.dialog"],
+    "typed": {
+      "tools": { "command_line": "text", "script": "text", "cancel": "text" },
+      "list": { "name": "list_commands", "arguments": {} },
+      "code": "(^|\\s)[(!]|(^|[\\s\"])~?/|\\.(dxf|dwg|dwt|dws|shx|lsp|scr|lin|pat|pgp|ctb|stb|pc3|png|jpe?g|tiff?|bmp|pdf|svg|csv|xlsx?)\\b"
+    },
+    "openCommands": ["open", "new_drawing", "new", "recover", "document.switch", "xopen"],
+    "discardCommands": ["close", "closeall", "ui.quit"],
+    "blockedHosts": ["api.github.com", "github.com"],
+    "web": {
+      "sha256": "300e870c50b66d371055915ba95e3ddbfd4c45431466d5214743b5dcab95a0e1",
+      "api": "cadcraft",
+      "commands": {
+        "inspect": [{ "method": "drawing.inspect", "params": { "entities": false } }, { "method": "ui.inspect" }],
+        "read": [{ "id": "document.bytes", "params": { "format": "dxf" } }],
+        "new": [{ "id": "new", "params": {} }],
+        "close": [{ "id": "close", "params": {} }],
+        "open": [{ "id": "open", "params": { "data": "{data}", "name": "{name}" } }],
+        "saveAs": [{ "id": "saveas", "params": { "path": "{path}" } }],
+        "openAsNew": [{ "id": "recover", "params": { "data": "{data}", "name": "{name}", "copy": true, "title": "{name}" } }],
+        "markDirty": [{ "id": "regen", "params": {} }],
+        "fit": [{ "id": "zoom.extents", "params": {} }]
+      },
+      "context": {
+        "restore": [
+          { "id": "layout.set", "params": { "name": "{space}" } },
+          { "id": "view.set", "params": { "center": "{center}", "height": "{height}" } },
+          { "id": "select", "params": { "handles": "{selection}" } }
+        ]
+      },
+      "files": {
+        "dxf": { "backup": "dxf.bak" },
+        "dwg": { "backup": "bak", "convert": ["convert", "{from}", "{to}"] }
+      },
+      "run": { "name": "execute", "arguments": { "command": "{id}", "params": "{params}" } },
+      "export": { "steps": [{ "id": "exportpdf", "params": { "path": "{path}" } }], "extension": "pdf" },
+      "direct": [],
+      "outputs": ["render", "plot", "exportpdf", "export", "publish", "pdfbook", "preview"],
+      "machine": [
+        "open",
+        "new_drawing",
+        "save",
+        "new",
+        "close",
+        "closeall",
+        "qsave",
+        "saveas",
+        "script",
+        "recover",
+        "drawingrecovery",
+        "document.switch",
+        "import",
+        "xopen",
+        "wblock",
+        "-wblock",
+        "xattach",
+        "xref",
+        "-xref",
+        "xbind",
+        "image",
+        "imageattach",
+        "attach",
+        "compare*",
+        "layout.saveas",
+        "dataextraction",
+        "eattext",
+        "datalink*",
+        "tableexport",
+        "plottermanager",
+        "-plottermanager",
+        "stylesmanager",
+        "linetype",
+        "-linetype",
+        "hatch.patterns",
+        "aliasedit",
+        "reinit",
+        "options",
+        "appload",
+        "lisp",
+        "bedit",
+        "bsave",
+        "bsaveas",
+        "bclose",
+        "refedit",
+        "refset",
+        "refclose"
+      ],
+      "undo": ["u", "undo", "redo", "mredo"],
+      "discardCommands": []
+    }
+  }
 }

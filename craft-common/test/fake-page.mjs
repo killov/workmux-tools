@@ -7,7 +7,6 @@ import { EDITOR, socket, waitFor } from "./plugin.mjs";
 const versionOf = (state) => `${state.revision} ${state.path} ${state.dirty}`;
 
 export class FakePage {
-  engine = new Engine(true);
   ran = []; // methods the agent ran here that change the project
   notes = [];
   uploaded = new Map();
@@ -25,14 +24,15 @@ export class FakePage {
   holding = false;
   faults = {}; // moment -> function; it runs once instead of the step
 
-  constructor(plugin, headers = EDITOR) {
+  constructor(plugin, headers = EDITOR, engine = new Engine(true)) {
+    this.engine = engine;
     this.plugin = plugin;
     this.headers = headers;
     plugin.pages.push(this);
   }
 
   static async open(plugin, headers) {
-    const page = new FakePage(plugin, headers);
+    const page = new this(plugin, headers);
     await page.connect();
     await page.settled();
     return page;
@@ -78,11 +78,27 @@ export class FakePage {
     return { state: { path, name, revision, dirty }, context: { cursor } };
   }
 
+  document() {
+    return JSON.stringify(this.engine.doc);
+  }
+
+  open({ doc, state: { path, name, dirty }, context }) {
+    Object.assign(this.engine, { doc: { ...JSON.parse(doc), name }, path, dirty, revision: this.engine.revision + 1, cursor: context.cursor ?? 0 });
+  }
+
+  restore({ cursor }) {
+    this.engine.cursor = cursor;
+  }
+
+  adopt(path) {
+    Object.assign(this.engine, { path, dirty: false });
+  }
+
   async change() {
     const { state, context } = await this.state();
     const version = versionOf(state);
     this.versions.set(++this.seq, version);
-    return { seq: this.seq, state, context, doc: version === this.acked ? null : JSON.stringify(this.engine.doc), person: this.person };
+    return { seq: this.seq, state, context, doc: version === this.acked ? null : this.document(), person: this.person };
   }
 
   show() {
@@ -126,24 +142,23 @@ export class FakePage {
       case "load": {
         this.loads++;
         this.media = message.media;
-        const { path, name, dirty } = message.state;
-        Object.assign(this.engine, { doc: { ...JSON.parse(message.doc), name }, path, dirty, revision: this.engine.revision + 1, cursor: message.context.cursor ?? 0 });
+        this.open(message);
         await this.settle(message.lease);
         return this.send({ type: "loaded", lease: message.lease, state: (await this.state()).state });
       }
       case "resume":
-        if (message.context) this.engine.cursor = message.context.cursor;
+        if (message.context) this.restore(message.context);
         this.lastLease = message.lease;
         return;
       case "adopt":
-        Object.assign(this.engine, { path: message.path, dirty: false });
+        this.adopt(message.path);
         return this.settle(message.lease);
       case "ack":
         this.acked = this.versions.get(message.seq);
         this.person = false;
         return;
       case "request": {
-        const changes = !["inspect", "ui"].includes(message.method);
+        const changes = !["inspect", "ui", "ui.key"].includes(message.method);
         if (changes && this.fault("before the request")) return;
         const answer = await this.engine.run(message.method, message.params).then((result) => ({ ok: true, result }), (err) => ({ ok: false, error: err.message }));
         if (changes) this.ran.push(message.method);

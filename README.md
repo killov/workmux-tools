@@ -31,7 +31,7 @@ workmux-tools/
 ├── soundcraft/              SoundCraft — DAW: record, edit and mix audio (ArtCraft), built from craft-common/
 ├── deckcraft/               DeckCraft — presentations (ArtCraft), built from craft-common/
 ├── gridcraft/               GridCraft — spreadsheets and data analysis (ArtCraft), built from craft-common/
-├── cadcraft/                CADCraft — 2D CAD drafting (ArtCraft), built from craft-common/
+├── cadcraft/                CADCraft — 2D CAD drafting with a window for people (ArtCraft), built from craft-common/
 ├── effectcraft/             EffectCraft — motion graphics and VFX (ArtCraft), built from craft-common/
 ├── anicraft/                AniCraft — 2D vector animation with a window for people (ArtCraft), built from craft-common/
 ├── texturecraft/            TextureCraft — 3D texture painting (ArtCraft), built from craft-common/
@@ -60,7 +60,7 @@ workmux-tools/
 | [`soundcraft`](soundcraft/) | [SoundCraft](https://getartcraft.com/apps/soundcraft) DAW (ArtCraft): import WAV/MP3/FLAC/OGG, strip silence, trim, fades, mix, normalize, bounce WAV/FLAC/MP3 |
 | [`deckcraft`](deckcraft/) | [DeckCraft](https://getartcraft.com/apps/deckcraft) presentations (ArtCraft): open PPTX, slides with layouts, text, shapes, pictures, tables, charts, themes, transitions, export PPTX/PDF/PNG |
 | [`gridcraft`](gridcraft/) | [GridCraft](https://getartcraft.com/apps/gridcraft) spreadsheets (ArtCraft): open XLSX/ODS/CSV, formulas, tables, sort/filter, pivot tables and charts, export XLSX/CSV/PDF |
-| [`cadcraft`](cadcraft/) | [CADCraft](https://getartcraft.com/apps/cadcraft) 2D CAD drafting (ArtCraft): open DXF/DWG, AutoCAD-style commands and scripts, dimensions, layers, blocks, export DXF/DWG/PDF/SVG |
+| [`cadcraft`](cadcraft/) | [CADCraft](https://getartcraft.com/apps/cadcraft) 2D CAD drafting (ArtCraft): open DXF/DWG, AutoCAD-style commands and scripts, dimensions, layers, blocks, export DXF/DWG/PDF/SVG; people can open its window, in their browser or streamed, and edit along |
 | [`effectcraft`](effectcraft/) | [EffectCraft](https://getartcraft.com/apps/effectcraft) motion graphics and VFX (ArtCraft): compositions, text/shape/solid layers, keyframes and expressions, effects, import video/images/AEP/Lottie, render MP4/MOV/WebM/GIF/PNG sequence |
 | [`anicraft`](anicraft/) | [AniCraft](https://getartcraft.com/apps/anicraft) 2D vector animation (ArtCraft): draw, symbols, motion and shape tweens, import SVG/PNG/sound, export GIF/MP4/WebM/Lottie/SVG; people can open its window, streamed from the machine, and edit along |
 | [`texturecraft`](texturecraft/) | [TextureCraft](https://getartcraft.com/apps/texturecraft) 3D texture painting (ArtCraft): import GLB/FBX/OBJ/USD, smart materials, paint, bake mesh maps, render previews, export PNG texture sets and textured GLB/USDZ |
@@ -172,7 +172,7 @@ themselves. The manifest declares it with `"ui": { "port": 8081, "path": "/" }`:
   plugin works as if it had none, and the MCP sessions go on through both;
 - `x-workmux-ui-role` says who may work (`control`) and who only watches (`view`).
 
-[`filmcraft/`](filmcraft/) and [`anicraft/`](anicraft/) (streamed only) are the examples; [`craft-common/`](craft-common/README.md#the-window) has the shared base.
+[`filmcraft/`](filmcraft/), [`cadcraft/`](cadcraft/) and [`anicraft/`](anicraft/) (streamed only) are the examples; [`craft-common/`](craft-common/README.md#the-window) has the shared base.
 
 [`solidcraft/`](solidcraft/) is a complete example: a Node 22 server (`@modelcontextprotocol/sdk`) that wraps a
 stdio MCP server, confines paths to `/work` and turns inline images into files. [`gws/`](gws/) shows how to wrap a
