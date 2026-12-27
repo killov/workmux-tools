@@ -1,0 +1,109 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Niimbot labels</title>
+    <link rel="stylesheet" href="style.css" />
+    <script src="niimbluelib.js" defer></script>
+    <script src="app.js" type="module"></script>
+  </head>
+  <body>
+    <header>
+      <select id="labels" aria-label="Label"></select>
+      <button id="new">New</button>
+      <button id="save" class="edit primary">Save</button>
+      <button id="save-as" class="edit">Save as…</button>
+      <button id="save-template" class="edit">Save as template…</button>
+      <button id="undo" class="edit">Undo</button>
+      <button id="download">Download PNG</button>
+      <span id="state" role="status"></span>
+    </header>
+
+    <div id="notice" class="notice" hidden><span id="notice-text"></span><span id="notice-actions"></span></div>
+
+    <main>
+      <section id="stage" aria-label="Label">
+        <div id="add" class="edit">
+          <button data-add="text">Text</button>
+          <button data-add="qr">QR code</button>
+          <button data-add="barcode">Barcode</button>
+          <button data-add="image">Image</button>
+          <button data-add="line">Line</button>
+          <button data-add="rect">Frame</button>
+          <input id="image-file" type="file" accept="image/png,image/jpeg,image/webp" hidden />
+        </div>
+        <div id="desk">
+          <div id="paper"><img id="picture" alt="Preview of the label" draggable="false" /></div>
+        </div>
+        <p id="size"></p>
+        <ul id="problems"></ul>
+      </section>
+
+      <aside>
+        <section class="card">
+          <h2>Printer</h2>
+          <p id="printer-state"></p>
+          <p id="printer-help" class="hint"></p>
+          <div class="buttons" id="connect">
+            <button id="connect-bluetooth">Connect Bluetooth</button>
+            <button id="connect-usb">Connect USB</button>
+            <button id="connect-other">Other NIIMBOT model…</button>
+            <button id="connect-simulator" hidden>Connect simulated printer</button>
+          </div>
+          <label id="task-row" class="field" hidden>Print protocol<select id="task"></select></label>
+          <div class="buttons"><button id="use-roll" hidden></button><button id="disconnect" hidden>Disconnect</button></div>
+          <div id="simulator" class="simulator" hidden>
+            <strong>Simulator, nothing is printed for real.</strong> Copies that came out: <output id="simulator-pages">0</output>
+            <label class="field">Next print<select id="simulator-fault">
+              <option value="">works</option>
+              <option value="cover-open">cover is open</option>
+              <option value="drop-while-sending">connection breaks while sending</option>
+              <option value="drop-while-printing">connection breaks after the first copy</option>
+            </select></label>
+          </div>
+        </section>
+
+        <section class="card" id="print-card">
+          <h2>Print</h2>
+          <div class="grid">
+            <label class="field">Copies<input id="copies" type="number" min="1" max="100" value="1" /></label>
+            <label class="field">Density<select id="density"></select></label>
+            <label class="field whole">Paper<select id="paper-kind">
+              <option value="gaps">Labels with gaps</option>
+              <option value="black_mark">Black mark</option>
+              <option value="continuous">Continuous</option>
+              <option value="perforated">Perforated</option>
+              <option value="transparent">Transparent</option>
+            </select></label>
+          </div>
+          <button id="print" class="primary wide">Print</button>
+          <p id="job" role="status"></p>
+        </section>
+
+        <section class="card edit">
+          <h2>Label</h2>
+          <div class="grid">
+            <label class="field">Width (mm)<input id="width" type="number" min="5" max="100" step="0.5" /></label>
+            <label class="field">Height (mm)<input id="height" type="number" min="5" max="300" step="0.5" /></label>
+            <label class="field whole">Resolution<select id="dpi"><option value="300">300 dpi (B21 Pro)</option><option value="203">203 dpi (B1, B21…)</option></select></label>
+          </div>
+        </section>
+
+        <section class="card edit" id="element-card" hidden>
+          <h2 id="element-title"></h2>
+          <div class="grid" id="element-fields"></div>
+          <div class="buttons"><button id="to-back">To back</button><button id="to-front">To front</button><button id="duplicate">Duplicate</button><button id="delete">Delete</button></div>
+        </section>
+      </aside>
+    </main>
+
+    <dialog id="dialog">
+      <form method="dialog">
+        <p id="dialog-text"></p>
+        <input id="dialog-input" autocomplete="off" />
+        <div class="buttons"><button id="dialog-cancel" type="button">Cancel</button><button id="dialog-ok" value="ok" class="primary">OK</button></div>
+      </form>
+    </dialog>
+  </body>
+</html>

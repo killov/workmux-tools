@@ -1,0 +1,57 @@
+{
+  "$schema": "https://app.workmux.com/schemas/workmux-plugin.v1.json",
+  "version": 1,
+  "pluginVersion": "1.0.0",
+  "changelog": "First release: labels with text, QR codes, barcodes and images, PNG previews, templates, an editor in the browser and printing on NIIMBOT printers over Bluetooth or USB of the person's computer.",
+  "slug": "niimbot",
+  "name": "Niimbot",
+  "description": "Design labels and print them on NIIMBOT label printers (made for the B21 Pro). The bot puts together text, QR codes, barcodes and images in millimetres, shows a PNG preview and prints; people edit the same label in a window in their browser. The printer is connected to the person's computer or phone by Bluetooth or USB and is reached through that window (Chrome or Edge); without it labels can still be designed and saved as PNG.",
+  "instructions": "Labels for NIIMBOT printers, made for the B21 Pro (300 dpi, print head 48.8 mm). A label is a file /work/<name>.niimbot.json that you and the person edit alike; sizes are millimetres, 0,0 is the top left corner. Tools: label_create, label_update, label_get, label_list, label_preview, template_save, template_use, printer_status, print, print_status.\n\n1. Images (logo) go to /work first with plugin_upload_file (PNG, JPEG, WebP), so do labels saved earlier (.niimbot.json; templates into /work/templates).\n2. label_create {\"path\":\"shelf\",\"width\":40,\"height\":30,\"elements\":[{\"type\":\"text\",\"text\":\"Shelf A-12\",\"x\":2,\"y\":2,\"w\":36,\"h\":9,\"bold\":true},{\"type\":\"qr\",\"data\":\"https://example.com\",\"x\":2,\"y\":12,\"w\":16,\"h\":16},{\"type\":\"image\",\"path\":\"/work/logo.png\",\"x\":22,\"y\":12,\"w\":16,\"h\":16}]}. Ask for the size of the person's labels when you do not know it. Text without \"size\" fills its box. A QR code needs about 12 mm or more, its white border is part of the box. Read the warnings in the result and fix them.\n3. label_preview {\"path\":\"shelf\"} saves a PNG with exactly what is printed; hand it over with plugin_download_file. Change things with label_update {\"path\":\"shelf\",\"change\":[{\"id\":\"text1\",\"text\":\"Shelf B-3\"}]}.\n4. Printing: the printer hangs on the person's computer or phone over Bluetooth or USB, so it works only through the Niimbot window of this conversation, open in their browser (Chrome or Edge on a computer, Chrome on Android) with the printer connected. printer_status tells whether it is and what the person has to do. The window must stay open; WorkMux closes one nobody watches after 3 minutes, and the printer has to be connected again after that.\n5. print {\"path\":\"shelf\",\"copies\":1,\"confirm\":true} only after the person agreed. Their explicit request to print this very label is enough; otherwise show the preview and the number of copies and ask. Never pass confirm: true on your own.\n6. Results: done = the printer confirmed all copies. printing = it takes longer, ask print_status. cancelled or failed with \"Nothing was printed\" = pass the reason on; print again once it is solved. unknown, or failed after some copies = the label may have come out: tell the person to look at the printer and count. Never repeat such a print on your own; only when they looked and want it again, print with reprint: true.\n7. The person may edit the label in the window. When you are told they changed it, read it with label_get before you go on. A note tells you when they have unsaved changes: you see and print the last saved version, ask them to press Save first.\n8. The container and /work are deleted after the conversation is idle: download the .niimbot.json files and templates the person wants to keep.",
+  "build": {
+    "dockerfile": "Dockerfile",
+    "context": "."
+  },
+  "mcp": {
+    "port": 8080,
+    "path": "/mcp"
+  },
+  "ui": {
+    "port": 8081,
+    "path": "/"
+  },
+  "resources": {
+    "memoryMb": 512,
+    "cpus": 1
+  },
+  "idleMinutes": 60,
+  "files": {
+    "accepts": [
+      {
+        "type": "png",
+        "description": "Image for a label"
+      },
+      {
+        "type": "jpg",
+        "description": "Image for a label"
+      },
+      {
+        "type": "webp",
+        "description": "Image for a label"
+      },
+      {
+        "type": "json",
+        "description": "Label or template saved earlier (.niimbot.json)"
+      }
+    ],
+    "returns": [
+      {
+        "type": "png",
+        "description": "Preview of the label, the pixels that are printed"
+      },
+      {
+        "type": "json",
+        "description": "Label or template to use again (.niimbot.json)"
+      }
+    ]
+  }
+}

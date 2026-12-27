@@ -1,0 +1,31 @@
+{
+  "name": "workmux-plugin-niimbot",
+  "version": "1.0.0",
+  "private": true,
+  "description": "WorkMux plugin: design labels and print them on NIIMBOT printers through the browser",
+  "license": "MIT",
+  "type": "module",
+  "main": "server.mjs",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "start": "node server.mjs",
+    "test": "node --test test/*.test.mjs"
+  },
+  "dependencies": {
+    "@mmote/niimbluelib": "0.50.1",
+    "@modelcontextprotocol/sdk": "1.29.0",
+    "@napi-rs/canvas": "1.2.1",
+    "dejavu-fonts-ttf": "2.37.3",
+    "image-size": "2.4.0",
+    "jsbarcode": "3.12.3",
+    "qrcode-generator": "2.0.4",
+    "ws": "8.23.4",
+    "zod": "3.25.76"
+  },
+  "devDependencies": {
+    "@zxing/library": "0.21.3",
+    "jsqr": "1.4.0"
+  }
+}
