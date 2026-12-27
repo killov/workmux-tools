@@ -26,6 +26,8 @@ function showStatus() {
   const text = [connecting ? "Connecting…" : LABELS[state], message].filter(Boolean).join(" ");
   const failed = state === "crashed" || state === "failed";
   $("state").textContent = [name, readOnly && "view only", text, view?.text()].filter(Boolean).join(" · ");
+  // The line is cut off at the end of the bar.
+  $("state").title = message;
   $("notice").hidden = Boolean(view?.shown()) && !failed && !problem;
   $("notice-text").textContent = problem || text;
   $("start").hidden = !problem && (readOnly || !failed);

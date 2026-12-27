@@ -105,6 +105,11 @@ AniCraft have no web build (checked up to 0.3.0 and the prerelease 0.4.0 on 2026
   (`macro.run`) is not looked into.
 - When the app crashes or the person quits it, the bot goes on with a copy at most about 10 s old; a newer state that the app
   saved itself becomes a `-window-` file in `/work`.
+- **When the plugin itself is killed**, the unsaved tabs, as the app last saved them by itself, become `-window-` files the next time
+  the window opens. The person reads their paths in the window, the bot gets them with its next result. Projects that cannot be
+  saved into `/work` (a full disk, no right to write) wait in `~/.craft-window/unsaved` in the container; both are told, and
+  opening the window again saves them. This works after a restart of the process or of the same container. A **new container
+  starts empty**, as `/work` does: what was not downloaded is gone.
 - The app cannot reach `api.github.com` and `github.com`: "Check for Updates" fails and the pinned version stays.
 - Clipboard and sound need the browser's permission, see the buttons at the top.
 - **On a phone** (tried at 390×844 with touch in Chromium's emulation): selecting a layer, moving the playhead, choosing a

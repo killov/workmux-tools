@@ -24,11 +24,11 @@ export function replaceFile(file, text) {
   fs.renameSync(`${file}.tmp`, file);
 }
 
-/** `file`, or the first of `name (2).ext`, `name (3).ext`… that does not exist. */
-export function freeFile(file) {
+/** `file`, or the first of `name (2).ext`, `name (3).ext`… that does not exist, or that `isSame` accepts. */
+export function freeFile(file, isSame = () => false) {
   const { dir, name, ext } = path.parse(file);
   let free = file;
-  for (let n = 2; fs.lstatSync(free, { throwIfNoEntry: false }); n++) free = path.join(dir, `${name} (${n})${ext}`);
+  for (let n = 2; fs.lstatSync(free, { throwIfNoEntry: false }) && !isSame(free); n++) free = path.join(dir, `${name} (${n})${ext}`);
   return free;
 }
 

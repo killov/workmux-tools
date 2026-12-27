@@ -4,6 +4,8 @@
 import fs from "node:fs";
 import path from "node:path";
 
+const recoveryDir = () => path.join(process.env.HOME, "recovery");
+
 export class TabsEngine {
   tabs = [];
   states = 0; // of all tabs: a value names one state of one document
@@ -13,6 +15,8 @@ export class TabsEngine {
     this.inWindow = inWindow;
     this.root = root;
     this.tabs.push(this.document());
+    // What an earlier application left, for the person to recover.
+    this.found = inWindow && fs.existsSync(recoveryDir()) ? fs.readdirSync(recoveryDir()) : [];
     // The application starts with a sample instead of an empty document.
     if (inWindow) this.tab.items = ["sample"];
   }
@@ -40,7 +44,7 @@ export class TabsEngine {
   // The application's own autosave: every tab with unsaved work has a copy.
   keepTabs() {
     if (!this.inWindow) return;
-    const dir = path.join(process.env.HOME, "recovery");
+    const dir = recoveryDir();
     fs.rmSync(dir, { recursive: true, force: true });
     fs.mkdirSync(dir);
     this.tabs.forEach((tab, i) => tab.state !== tab.saved && this.write(tab, dir, `tab-${i}`));
@@ -90,6 +94,10 @@ export class TabsEngine {
         const { original, saved_at: savedAt } = read("json");
         const newer = original && fs.existsSync(original) && fs.statSync(original).mtimeMs > savedAt * 1000;
         this.tabs[this.shown] = Object.assign(this.document(read("fake").items, newer ? null : original), { saved: null });
+        if (this.inWindow && fs.existsSync(path.join(process.env.HOME, "broken-recover"))) {
+          this.keepTabs();
+          throw new Error("recover is broken");
+        }
         return {};
       }
       case "open":
@@ -98,6 +106,8 @@ export class TabsEngine {
       case "new":
         this.tabs[this.shown] = this.document();
         return {};
+      case "found":
+        return { sessions: this.found };
       case "new_tab":
         this.shown = this.tabs.push(this.document()) - 1;
         return {};

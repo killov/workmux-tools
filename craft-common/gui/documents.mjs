@@ -118,6 +118,7 @@ export function createDocuments({ gui, stateDir, workDir, host, agent }) {
   const blanks = new WeakMap(); // backend -> revision of the empty document it was given
   const located = new WeakMap(); // backend -> { folder, name, path } of its document, see locate()
   const tabsDir = gui.autosave && path.join(stateDir, "home", gui.autosave.tabs);
+  const unsavedDir = path.join(stateDir, "unsaved"); // what the application left in `tabsDir`, until it is in /work
   const crashDir = gui.crashCopies && path.join(stateDir, "home", gui.crashCopies.dir);
   const hasTabs = Boolean(gui.calls.close);
   // What of a document in `file` counts as its content; which part of it was in view does not (`gui.viewKeys`).
@@ -312,8 +313,9 @@ export function createDocuments({ gui, stateDir, workDir, host, agent }) {
   function startWith(doc) {
     const { recovery } = gui;
     if (!recovery) {
-      const left = tabsDir ?? crashDir;
-      if (left) fs.rmSync(left, { recursive: true, force: true });
+      // The application would offer them, and the next close would take them for tabs of this window.
+      if (tabsDir && fs.existsSync(tabsDir)) throw new Error(`unsaved projects of the window before are still in ${tabsDir}`);
+      if (crashDir) fs.rmSync(crashDir, { recursive: true, force: true });
       return [];
     }
     const dir = path.join(stateDir, "home", recovery.dir);
@@ -463,9 +465,9 @@ export function createDocuments({ gui, stateDir, workDir, host, agent }) {
     try {
       notes.push(...(await openIn(backend, doc)));
     } catch (err) {
-      const file = keepInWork(doc);
-      log(`cannot reopen the project headless: ${err.message}; kept as ${file}`);
-      notes.push(`The project from the window could not be reopened; its state is in ${file}, open that file.`);
+      const file = await keepShown(doc);
+      log(`cannot reopen the project headless: ${err.message}${file ? `; kept as ${file}` : ""}`);
+      notes.push(`The project from the window could not be reopened${file ? `; its state is in ${file}, open that file` : ""}.`);
     }
     return { backend, notes };
   }
@@ -473,13 +475,49 @@ export function createDocuments({ gui, stateDir, workDir, host, agent }) {
   /** The name of `doc` as a file name, without an extension. */
   const baseName = (doc) => (doc.name?.replace(endings, "") || "project").replace(/[^\p{L}\p{N} ._-]/gu, "_").slice(0, 80);
 
-  const keptFile = (doc) => freeFile(path.join(workDir, `${baseName(doc)}-window-${new Date().toISOString().slice(0, 19).replace(/[-:]/g, "").replace("T", "-")}.${gui.extension}`));
+  const keptFile = (doc, time = new Date(), isSame) => freeFile(path.join(workDir, `${baseName(doc)}-window-${time.toISOString().slice(0, 19).replace(/[-:]/g, "").replace("T", "-")}.${gui.extension}`), isSame);
 
   // Work with no session to take it becomes a file the person and the bot can see.
   function keepInWork(doc) {
     const file = keptFile(doc);
     fs.copyFileSync(doc.file, file);
     return file;
+  }
+
+  // Like keepInWork(), but whole or not at all, and the same content under the same name again when it is repeated: the time
+  // in the name is that of `file`.
+  async function keepOnce({ name, file }) {
+    const target = keptFile({ name }, fs.statSync(file).mtime, (other) => sameBytes(other, file));
+    if (fs.existsSync(target)) return target;
+    return inCopyDir((dir) => {
+      const copy = path.join(dir, path.basename(file));
+      fs.copyFileSync(file, copy);
+      if (!sameBytes(copy, file)) throw new Error("the copy is not whole");
+      fs.renameSync(copy, target);
+      return target;
+    });
+  }
+
+  /**
+   * Makes `doc`, the document the window showed, a file in /work and returns it. With `gui.autosave` null when that fails:
+   * the document then waits with the other tabs for keepTabs().
+   */
+  async function keepShown(doc) {
+    if (!gui.autosave) return keepInWork(doc);
+    try {
+      return await keepOnce(doc);
+    } catch (err) {
+      log(`cannot keep the project of the window in ${workDir}: ${err.message}`);
+    }
+    const dir = path.join(unsavedDir, randomUUID());
+    fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+    fs.linkSync(doc.file, path.join(dir, `${SESSION}.${gui.extension}`));
+    try {
+      fs.writeFileSync(path.join(dir, `${SESSION}.json`), JSON.stringify(doc.session));
+    } catch (err) {
+      log(`the project is kept without its name: ${err.message}`);
+    }
+    return null;
   }
 
   /** Would ending the engine with `doc` lose nothing? A clean document without a path is an empty or a sample one. */
@@ -536,31 +574,71 @@ export function createDocuments({ gui, stateDir, workDir, host, agent }) {
     return kept;
   }
 
-  // What the ended application left unsaved besides `doc`, the document it showed: its other tabs, and after a crash the
-  // same document when its own autosave is newer than the copy. Returns the files in /work it became.
-  function keepTabs(doc) {
-    if (!gui.autosave || !fs.existsSync(tabsDir)) return [];
-    const kept = [];
-    for (const entry of fs.readdirSync(tabsDir)) {
-      const { name: session, ext } = path.parse(entry);
-      const file = path.join(tabsDir, entry);
-      if (ext !== `.${gui.extension}` || (doc.file && sameBytes(file, doc.file))) continue;
-      let name = "";
-      try {
-        name = path.parse(JSON.parse(fs.readFileSync(path.join(tabsDir, `${session}.json`), "utf8"))[gui.autosave.name]).name;
-      } catch {
-        // The application ended before it wrote about the copy.
-      }
-      kept.push(keepInWork({ name, file }));
+  // The documents among the application's autosaves in `dir`; what it wrote about one is in the JSON file next to it.
+  const autosaves = (dir) => (fs.existsSync(dir) ? fs.readdirSync(dir).filter((entry) => path.extname(entry) === `.${gui.extension}`).map((entry) => path.join(dir, entry)) : []);
+  const aboutAutosave = (file) => path.join(path.dirname(file), `${path.parse(file).name}.json`);
+
+  function autosaveName(file) {
+    try {
+      return path.parse(JSON.parse(fs.readFileSync(aboutAutosave(file), "utf8"))[gui.autosave.name]).name;
+    } catch {
+      return ""; // The application ended before it wrote about the copy.
     }
-    fs.rmSync(tabsDir, { recursive: true, force: true });
-    return kept;
   }
+
+  function dropAutosave(file) {
+    fs.rmSync(file, { force: true });
+    fs.rmSync(aboutAutosave(file), { force: true });
+  }
+
+  // Moves what the ended application left in `tabsDir` out of its sight, without `doc`. One rename: it needs no space, and
+  // nothing is lost when the plugin is killed.
+  function putAside(doc) {
+    for (const file of autosaves(tabsDir)) if (doc?.file && sameBytes(file, doc.file)) dropAutosave(file);
+    if (!autosaves(tabsDir).length) return dropTabs();
+    fs.mkdirSync(unsavedDir, { recursive: true, mode: 0o700 });
+    fs.renameSync(tabsDir, path.join(unsavedDir, randomUUID()));
+  }
+
+  /**
+   * What the ended application left unsaved besides `doc`, the document it showed if that has its place, becomes files in
+   * /work: its other tabs, after a crash the same document when its own autosave is newer than the copy, and what an earlier
+   * call could not save. An original goes only once its copy is there. Returns the files in `kept`, and in `failed` how many
+   * still wait in `dir` because of `error`.
+   */
+  async function keepTabs(doc) {
+    const kept = new Set();
+    if (!gui.autosave) return { kept: [], failed: 0 };
+    try {
+      putAside(doc);
+    } catch (err) {
+      return { kept: [], failed: autosaves(tabsDir).length, dir: tabsDir, error: err.message };
+    }
+    let failed = 0;
+    let error = "";
+    for (const entry of fs.existsSync(unsavedDir) ? fs.readdirSync(unsavedDir) : []) {
+      const dir = path.join(unsavedDir, entry);
+      for (const file of autosaves(dir)) {
+        try {
+          kept.add(await keepOnce({ name: autosaveName(file), file }));
+          dropAutosave(file);
+        } catch (err) {
+          failed++;
+          error = err.message;
+        }
+      }
+      if (!autosaves(dir).length) fs.rmSync(dir, { recursive: true, force: true });
+    }
+    return { kept: [...kept], failed, dir: unsavedDir, error };
+  }
+
+  /** Forgets the application's autosaves of documents that have their place. */
+  const dropTabs = () => tabsDir && fs.rmSync(tabsDir, { recursive: true, force: true });
 
   // Copies that a killed container left behind.
   if ((gui.autosave || gui.copyInWork) && fs.existsSync(workDir)) {
     for (const entry of fs.readdirSync(workDir)) if (entry.startsWith(COPY_DIR)) fs.rmSync(path.join(workDir, entry), { recursive: true, force: true });
   }
 
-  return { hasTabs, inWork, ask, callTool, openJobs, inspect, capture, discard, isBlank, openBlank, viewKey, isSaved, isKept, startWith, undoSwap, show, openIn, interrupted, headlessWith, baseName, keptFile, keepInWork, keepTabs, keepOtherTabs, keepCrashCopies };
+  return { hasTabs, inWork, ask, callTool, openJobs, inspect, capture, discard, isBlank, openBlank, viewKey, isSaved, isKept, startWith, undoSwap, show, openIn, interrupted, headlessWith, baseName, keptFile, keepInWork, keepShown, keepTabs, dropTabs, keepOtherTabs, keepCrashCopies };
 }

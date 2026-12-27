@@ -333,28 +333,33 @@ export async function startPlugin({ prepare, env = {}, gui = GUI, web = gui.web 
   fs.chmodSync(path.join(dir, "bin", "zenity"), 0o755);
   prepare?.({ dir, work, state });
   const [port, uiPort] = await freePorts(2);
-  const child = spawn(process.execPath, [path.join(dir, "server.mjs")], {
-    env: {
-      PATH: `${dir}/bin:${process.env.PATH}`,
-      HOME: dir,
-      HOST: "127.0.0.1",
-      PORT: String(port),
-      WORK_DIR: work,
-      CRAFT_CLI: path.join(dir, "bin", "fakecraft-cli"),
-      CRAFT_GUI_DIR: state,
-      CRAFT_GUI_PORT: String(uiPort),
-      CRAFT_WEB_DIR: path.join(dir, "web"),
-      WORKMUX_UI_TOKEN: UI_TOKEN,
-      ...env,
-    },
-    stdio: ["ignore", "ignore", "pipe"],
-  });
-  let stderr = "";
-  child.stderr.on("data", (d) => (stderr += d));
-  const exited = new Promise((resolve) => child.once("exit", resolve));
   const url = `http://127.0.0.1:${port}`;
   const ui = `http://127.0.0.1:${uiPort}`;
-  await waitFor(() => fetch(`${url}/healthz`).then((r) => r.ok, () => false), "the plugin to listen");
+  let stderr = "";
+  let child;
+  let exited;
+  async function start() {
+    child = spawn(process.execPath, [path.join(dir, "server.mjs")], {
+      env: {
+        PATH: `${dir}/bin:${process.env.PATH}`,
+        HOME: dir,
+        HOST: "127.0.0.1",
+        PORT: String(port),
+        WORK_DIR: work,
+        CRAFT_CLI: path.join(dir, "bin", "fakecraft-cli"),
+        CRAFT_GUI_DIR: state,
+        CRAFT_GUI_PORT: String(uiPort),
+        CRAFT_WEB_DIR: path.join(dir, "web"),
+        WORKMUX_UI_TOKEN: UI_TOKEN,
+        ...env,
+      },
+      stdio: ["ignore", "ignore", "pipe"],
+    });
+    child.stderr.on("data", (d) => (stderr += d));
+    exited = new Promise((resolve) => child.once("exit", resolve));
+    await waitFor(() => fetch(`${url}/healthz`).then((r) => r.ok, () => false), "the plugin to listen");
+  }
+  await start();
 
   const plugin = {
     dir,
@@ -405,6 +410,14 @@ export async function startPlugin({ prepare, env = {}, gui = GUI, web = gui.web 
           resolve(JSON.parse(d));
         });
       }),
+    /** The container ends with its plugin, killed by `signal`, and starts again with the same files. */
+    async restart(signal) {
+      child.kill(signal);
+      await exited;
+      spawnSync("pkill", ["-KILL", "-f", `${dir}/bin/`]);
+      await waitFor(() => !running(dir, "").length, "the processes of the container to end");
+      await start();
+    },
     /** Fake pages of the version in the browser (fake-page.mjs). */
     pages: [],
     async stop() {

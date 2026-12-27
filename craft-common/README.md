@@ -168,7 +168,12 @@ that no CLI can reach, but whose own AI agent works in its window, is driven [th
   autosave in a hidden folder `/work/.workmux-window-*`, because the engines write nowhere else, and is removed at once; an
   unsaved document is opened with `recover`, which keeps its path and does not touch the file. The application starts empty
   and gets the document through the bridge. Afterwards `context` restores the place in the document. Unsaved documents of
-  other tabs, which the application left for its recovery, become `/work/<name>-window-<time>.<extension>`.
+  other tabs, which the application left for its recovery, become `/work/<name>-window-<time>.<extension>`. That happens when
+  the window ends and again before it opens, because a killed plugin leaves them behind. They are first moved to
+  `<CRAFT_GUI_DIR>/unsaved`, where the application does not find them to offer; each goes from there once its copy in `/work`
+  is complete. One that cannot be copied, e.g. to a full disk, stays there and every later open or close tries again. `<time>` is
+  that of the autosave, so a repeated attempt makes no second file. The page and the next result of any session tell what was
+  saved and what was not.
 - **Without `gui.recovery` and `gui.autosave`** (CADCraft, DeckCraft, DesignCraft) the application starts empty as well and gets the document
   through the calls that open it headless: `close` the tab in front, then `open` or `openAsNew`. An application with tabs
   moves the one in front; unsaved documents of the others become `/work/<name>-window-<time>.<extension>`, after a crash
@@ -390,7 +395,7 @@ calls the tools of the window's own session and asks an OpenAI-compatible servic
 | `command`, `args` | the desktop program and its arguments; `{port}` is the control port on 127.0.0.1 |
 | `emptyArgs`, `openArgs` | only with `recovery`: further arguments to start with an empty document, or with the saved file `{path}` |
 | `recovery` | optional, not with `autosave`; without either `calls` needs `new`. How to start with an unsaved document: files the application offers for recovery after a crash. `dir` (in the window's `HOME`; its parent is emptied first), the names `snapshot` and `session`, the `content` of the session file (`{path}`, `{name}`, `{time}`, `{bytes}`) and the arguments `args` |
-| `autosave` | instead of `emptyArgs`, `openArgs` and `recovery`, not together with `web`: the application opens and copies documents through its autosave and recovery (`calls.saveCopy` and `recover` with a folder `{dir}` and the name `{session}`; the files are `{session}.<extension>` and `{session}.json`). `path`, `name` and `time` (whole seconds) are keys of the JSON file, `tabs` the folder in the window's `HOME` where the application keeps its own autosaves |
+| `autosave` | instead of `emptyArgs`, `openArgs` and `recovery`, not together with `web`: the application opens and copies documents through its autosave and recovery (`calls.saveCopy` and `recover` with a folder `{dir}` and the name `{session}`; the files are `{session}.<extension>` and `{session}.json`). `path`, `name` and `time` (whole seconds) are keys of the JSON file, `tabs` the folder in the window's `HOME` where the application keeps its own autosaves; what it left there becomes files in `/work` |
 | `crashCopies` | optional, not with `autosave`: the application's own autosaves, `dir` in the window's `HOME` and `name`, a regular expression for the file names with the document's name as its group; `title` is the key with the name in the JSON file next to the copy, for an application that numbers its copies. They can also be in folders below `dir`, one of each run |
 | `bridge` | `args` of `<app>-cli mcp` that connect it to the application (the switch and the form of the address differ: `--bridge 127.0.0.1:{port}`, `--connect …`, `--attach {port}`; `{work}` is `/work`) and `tokenEnv`, the variable both sides read the control token from, or `tokenFile`, the name of the file (with `{port}`) in `XDG_RUNTIME_DIR` where the application leaves its own, or `token` `false` for an application whose control port on 127.0.0.1 asks for none |
 | `extension` | of the document files |
@@ -525,7 +530,7 @@ plugins without `gui`; a change inside them, or in `gui/`, changes only the file
 
 The bridge tests run `server.mjs` against a fake CLI (`test/fake-cli.mjs`) and a fake `lame` (`test/fake-lame.mjs`), the
 window tests against a fake desktop (`test/fake-desktop.mjs`; `test/tabs.test.mjs` with an engine for `autosave`, `test/inline.test.mjs` with one for tabs, a command line and projects as bytes, `test/named.test.mjs` with one without a token, revisions and `switch`, `test/layout.test.mjs` with one that takes scripts and small documents, `test/standalone.test.mjs` with one like EffectCraft's, `test/agent.test.mjs` with one behind an AI agent), those of the version in the browser against a fake page
-(`test/fake-page.mjs`). `test/desktop.test.mjs` needs real programs and skips what is missing: Xvnc, openbox, zenity, xev,
+(`test/fake-page.mjs`). `test/no-space.mjs` makes copies into `/work` fail as on a full disk. `test/desktop.test.mjs` needs real programs and skips what is missing: Xvnc, openbox, zenity, xev,
 xdotool, xprop and xwininfo for the file dialog and the connections, Chromium (`CHROME`) for `web/cloud.js`; `test/named.test.mjs` and `test/standalone.test.mjs` run `web/browser.js` in it with a small application in the frame. `test/` is not copied into the
 plugins:
 

@@ -253,6 +253,152 @@ describe("the agent goes on", () => {
   }));
 });
 
+describe("work the application left behind", () => {
+  // Two unsaved tabs in a window without a session.
+  const twoTabs = async (plugin) => {
+    await plugin.person("add", { item: "one" });
+    await plugin.person("new_tab");
+    await plugin.person("add", { item: "two" });
+  };
+  const contents = (plugin) => work(plugin).map((name) => items(path.join(plugin.work, name)).join(" ")).sort();
+  const waiting = (plugin) => fs.readdirSync(path.join(plugin.state, "unsaved"), { recursive: true }).filter((name) => name.endsWith(".fake"));
+  // What the page shows next to the state.
+  const message = async (plugin) => {
+    const ws = await socket(plugin, "status");
+    const { message: text } = JSON.parse(await ws.first);
+    ws.terminate();
+    return text;
+  };
+  const setSpace = (plugin, copies) => (copies === undefined ? fs.rmSync(path.join(plugin.dir, "no-space")) : fs.writeFileSync(path.join(plugin.dir, "no-space"), String(copies)));
+  const fullDisk = (run) => withPlugin({ gui: TABS, env: { NODE_OPTIONS: `--import=${path.join(COMMON, "test", "no-space.mjs")}` } }, run);
+  const FAILED = /could not be saved into .*work: ENOSPC: no space left on device\. They stay in .*state\/unsaved/;
+
+  for (const signal of ["SIGKILL", "SIGTERM"]) {
+    for (const [when, before] of [["before", true], ["after", false]]) {
+      test(`${signal}, a session ${when} the window opens again: every tab becomes a file, once`, tabs(async (plugin) => {
+        await plugin.open();
+        await twoTabs(plugin);
+        await plugin.restart(signal);
+        assert.deepEqual(work(plugin), []);
+        let s = before && (await plugin.session());
+        await plugin.open();
+        assert.deepEqual((await plugin.person("found")).sessions, [], "the application has nothing to offer for recovery");
+        const kept = work(plugin);
+        assert.deepEqual(contents(plugin), ["one", "two"]);
+        const shown = await message(plugin);
+        s ||= await plugin.session();
+        const { note, json } = await s.call("inspect");
+        assert.deepEqual(json.items, []);
+        for (const name of kept) {
+          assert.match(name, /^Untitled-window-\d{8}-\d{6}( \(2\))?\.fake$/);
+          assert.ok(note.includes(path.join(plugin.work, name)));
+          assert.ok(shown.includes(path.join(plugin.work, name)));
+          assert.ok((await waitFor(() => plugin.file(name), "the file in the list")).humanChangedAt);
+        }
+        assert.equal((await s.call("inspect")).note, "", "told once");
+        await plugin.close();
+        await plugin.open();
+        assert.equal(await message(plugin), "");
+        assert.deepEqual(work(plugin), kept);
+        assert.deepEqual(waiting(plugin), []);
+      }));
+    }
+  }
+
+  test("a full disk: nothing is lost, and each project is saved once when there is space", fullDisk(async (plugin) => {
+    await plugin.open();
+    await twoTabs(plugin);
+    await plugin.restart("SIGKILL");
+    setSpace(plugin, 0);
+    const s = await plugin.session();
+    for (let i = 0; i < 2; i++) {
+      await plugin.open();
+      assert.match(await message(plugin), FAILED);
+      assert.match((await s.call("inspect")).note, FAILED);
+      assert.deepEqual((await plugin.person("found")).sessions, []);
+      assert.deepEqual([work(plugin), waiting(plugin).length], [[], 2]);
+      await plugin.close();
+    }
+    await plugin.restart("SIGKILL");
+    // One of the two still fits.
+    setSpace(plugin, 1);
+    await plugin.open();
+    assert.deepEqual([work(plugin).length, waiting(plugin).length], [1, 1]);
+    setSpace(plugin);
+    await plugin.close();
+    assert.deepEqual([contents(plugin), waiting(plugin)], [["one", "two"], []]);
+    const { note } = await (await plugin.session()).call("inspect");
+    assert.doesNotMatch(note, /could not be saved/, "no longer true");
+    for (const name of work(plugin)) assert.ok(note.includes(name));
+    const kept = work(plugin);
+    await plugin.open();
+    await plugin.close();
+    assert.deepEqual(work(plugin), kept);
+  }));
+
+  test("killed after the copy, before the original went: no second file", tabs(async (plugin) => {
+    await plugin.open();
+    await plugin.person("add", { item: "one" });
+    await plugin.restart("SIGKILL");
+    const tab = path.join(plugin.state, "home", "recovery");
+    const again = path.join(plugin.dir, "again");
+    fs.cpSync(tab, again, { recursive: true, preserveTimestamps: true });
+    await plugin.open();
+    await plugin.close();
+    const kept = work(plugin);
+    fs.cpSync(again, path.join(plugin.state, "unsaved", "again"), { recursive: true, preserveTimestamps: true });
+    await plugin.open();
+    assert.deepEqual([work(plugin), contents(plugin), waiting(plugin)], [kept, ["one"], []]);
+  }));
+
+  for (const [what, end] of [["closes", (plugin) => plugin.close()], ["crashes", async (plugin) => {
+    process.kill(plugin.appPid(), "SIGKILL");
+    const { error } = await plugin.reaches("error");
+    assert.match(error, /ended/);
+    await waitFor(async () => FAILED.test((await plugin.uiState()).error), "the failure in the state");
+    await plugin.post("close");
+    await waitFor(() => !plugin.processes().length, "the window to close");
+  }]]) {
+    for (const withSession of [false, true]) {
+      test(`the window ${what} ${withSession ? "with" : "without"} a session on a full disk: the project in front is kept, too`, fullDisk(async (plugin) => {
+        let s = withSession && (await plugin.session());
+        await plugin.open();
+        const vnc = await socket(plugin, "vnc");
+        vnc.send(HANDSHAKE);
+        await twoTabs(plugin);
+        vnc.send(KEY);
+        await delay(3_000);
+        vnc.terminate();
+        setSpace(plugin, 0);
+        await end(plugin);
+        assert.deepEqual([work(plugin), waiting(plugin).length], [[], 2]);
+        s ||= await plugin.session();
+        assert.match((await s.call("inspect")).note, FAILED);
+        setSpace(plugin);
+        await plugin.open();
+        assert.deepEqual([contents(plugin), waiting(plugin)], [["one", "two"], []]);
+        assert.match((await s.call("inspect")).note, /were saved as/);
+      }));
+    }
+  }
+
+  test("a window that fails to open leaves no file of the session's project", tabs(async (plugin) => {
+    const s = await plugin.session();
+    await s.call("add", { item: "agent" });
+    // The application autosaves the project before it fails.
+    const broken = path.join(plugin.state, "home", "broken-recover");
+    fs.mkdirSync(path.dirname(broken));
+    fs.writeFileSync(broken, "");
+    await plugin.post("open");
+    await plugin.reaches("error");
+    fs.rmSync(broken);
+    await plugin.open();
+    assert.deepEqual((await s.inspect()).items, ["agent"]);
+    await plugin.close();
+    assert.deepEqual(work(plugin), []);
+  }));
+});
+
 describe("access and versions", () => {
   test("only the streamed version, nobody without the token, a viewer sends nothing", tabs(async (plugin) => {
     await plugin.open();

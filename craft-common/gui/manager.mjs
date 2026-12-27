@@ -51,7 +51,7 @@ export function createWindow({ gui: settings, name, cli, workDir, idleMs, env, h
   const contract = loadContract(env, { web: Boolean(gui.web) });
   const stateDir = env.CRAFT_GUI_DIR || path.join(os.homedir(), ".craft-window");
   const documents = createDocuments({ gui, stateDir, workDir, host, agent });
-  const { hasTabs, ask, callTool, openJobs, inspect, capture, discard, isBlank, isKept, startWith, undoSwap, show, openIn, headlessWith, keptFile, keepInWork, keepTabs, keepOtherTabs, keepCrashCopies } = documents;
+  const { hasTabs, ask, callTool, openJobs, inspect, capture, discard, isBlank, isKept, startWith, undoSwap, show, openIn, headlessWith, keptFile, keepInWork, keepShown, keepTabs, dropTabs, keepOtherTabs, keepCrashCopies } = documents;
   const commands = createCommands({ gui, ask: (backend, params) => callTool(backend, "the list of commands", params) });
   const files = createFiles({ workDir, log });
   const written = new Map(); // file -> digest of what the version in the browser wrote into it last
@@ -67,6 +67,10 @@ export function createWindow({ gui: settings, name, cli, workDir, idleMs, env, h
   let again = false; // something changed since the loop last looked
   let stopped = false;
   let status = { state: "closed", message: "" };
+  // What became of projects the application left unsaved (reportTabs), as {text, failed}: for the person until the window is
+  // opened again, for the agent until the next call of any session. There may be no session yet, after a restart.
+  const forPerson = [];
+  const forAgent = [];
 
   function setStatus(state, message = "") {
     status = { state, message };
@@ -239,7 +243,7 @@ export function createWindow({ gui: settings, name, cli, workDir, idleMs, env, h
     noteOutputs(result);
     if (win && win.sess !== sess) scheduleMove();
     const answer = { ...result };
-    const notes = link.notes.splice(0);
+    const notes = [...link.notes.splice(0), ...forAgent.splice(0).map((note) => note.text)];
     if (notes.length) answer.content = [...(result.content ?? []), { type: "text", text: `Note: ${notes.join(" ")}` }];
     const summary = takeChange(link, name);
     if (summary) answer._meta = { ...result._meta, [HUMAN_CHANGED]: { summary } };
@@ -590,12 +594,14 @@ export function createWindow({ gui: settings, name, cli, workDir, idleMs, env, h
     }
     fs.mkdirSync(stateDir, { recursive: true, mode: 0o700 });
     undoSwap();
+    reportTabs(await keepTabs());
     if (chosen === "browser") return openBrowser(sess);
     const desktop = new Desktop({ gui, stateDir, workDir, log });
     const w = { version: "cloud", desktop, backend: null, sess, last: null, lastInput: 0, lastViewer: Date.now(), personTouched: false, personUnsaved: false, dead: false, closing: false, captured: false, endedBy: "" };
     let release = null;
     let doc = null;
     let machine = null;
+    let started = false;
     try {
       if (sess) {
         release = await quiet(sess.link, () => wanted && !stopped && sessions.has(sess));
@@ -609,7 +615,9 @@ export function createWindow({ gui: settings, name, cli, workDir, idleMs, env, h
         const onNote = (text) => (w.sess?.link.notes ?? notes).push(text);
         w.backend = await (await agent).startAgent({ gui, name, desktop, machine, host, workDir, onNote, lastInput: () => w.lastInput });
       } else {
-        await desktop.start(startWith(doc));
+        const args = startWith(doc);
+        started = true;
+        await desktop.start(args);
         w.backend = await startBridge(desktop);
         Object.assign(w.backend, { inWindow: true, control: (method, params) => desktop.control(method, params) });
       }
@@ -647,6 +655,8 @@ export function createWindow({ gui: settings, name, cli, workDir, idleMs, env, h
       if (machine && !sess) await retire(machine);
       else if (machine && !sessionEnded) use(sess, machine);
       await desktop.stop();
+      // The headless engine has the document that the application may have autosaved already.
+      if (started && win !== w) dropTabs();
       // The end of the session is no failure of the window: the loop opens it with another one, or empty.
       if (sessionEnded) return;
       log("cannot open the window:", err);
@@ -880,9 +890,11 @@ export function createWindow({ gui: settings, name, cli, workDir, idleMs, env, h
     }
     if (isKept(doc)) return;
     const start = Date.now();
-    const file = keepInWork(doc);
+    const file = await keepShown(doc);
+    if (!file) return;
     if (personUnsaved) files.savedForPerson(file, start);
     log(`the window had unsaved work and no session, kept as ${file}`);
+    if (gui.autosave) for (const list of [forPerson, forAgent]) list.push(keptNote([file]));
   }
 
   // The machine next to the window goes on under the session.
@@ -904,8 +916,8 @@ export function createWindow({ gui: settings, name, cli, workDir, idleMs, env, h
     await retire(machine);
   }
 
-  // `doc` is the document of the window that already has its place.
-  async function end(w, doc) {
+  // `doc` is the document of the window that already has its place, unless not `placed`.
+  async function end(w, doc, placed = true) {
     clearTimeout(w.copyTimer);
     win = null;
     const start = Date.now();
@@ -913,14 +925,31 @@ export function createWindow({ gui: settings, name, cli, workDir, idleMs, env, h
     const others = crashed ? [] : await keepOtherTabs(w.backend, doc).catch((err) => log(`cannot keep the unsaved projects of the window: ${err.message}`) ?? []);
     await retire(w.backend);
     await w.desktop.stop();
+    reportTabs(await keepTabs(placed ? doc : null));
     keepOthers(w, doc, others, crashed, start);
     discard(w.last);
+  }
+
+  const keptNote = (kept) => ({ text: `Unsaved projects of the window were saved as ${kept.join(", ")}.` });
+
+  // Tells the person and the agent what keepTabs() did.
+  function reportTabs({ kept, failed, dir, error }) {
+    const notes = kept.length ? [keptNote(kept)] : [];
+    if (failed) {
+      const [reason] = error.split(",");
+      notes.push({ failed: true, text: `Unsaved projects of the window (${failed}) could not be saved into ${workDir}: ${reason}. They stay in ${dir} in the container, where no tool reaches them. Free space in ${workDir} or make it writable, then open the window again: that saves them.` });
+    }
+    for (const file of kept) files.savedForPerson(file, 0);
+    for (const { text } of notes) log(text);
+    // An earlier failure was tried again just now.
+    for (const list of [forPerson, forAgent]) list.splice(0, list.length, ...list.filter((note) => !note.failed), ...notes);
+    if (notes.length) web?.statusChanged();
   }
 
   // Unsaved projects the window had open besides `doc` become files in /work; `others` are there already, written since `start`.
   function keepOthers(w, doc, others, crashed, start) {
     try {
-      const kept = [...others, ...keepTabs(doc), ...(crashed ? keepCrashCopies(doc) : [])];
+      const kept = [...others, ...(crashed ? keepCrashCopies(doc) : [])];
       if (!kept.length) return;
       for (const file of kept) files.savedForPerson(file, start);
       log(`the window had more unsaved projects, kept as ${kept.join(", ")}`);
@@ -953,14 +982,16 @@ export function createWindow({ gui: settings, name, cli, workDir, idleMs, env, h
   const copyAge = (w) => Math.round((Date.now() - w.last.time) / 1000);
 
   async function afterCrash(w) {
+    let placed = false;
     try {
       const { link } = w.sess ?? {};
       // Older than what the session knows, the copy only lacks something; the note says so.
       if (link && w.last.byPerson && isNew(link, w.last) && w.last.taken >= link.knownAt) changedByPerson(link, w.last);
       w.sess?.link.notes.push(`The window ended unexpectedly; the project continues headless from a copy taken ${copyAge(w)} s earlier, changes after it may be missing. Inspect the project before you go on.`);
       await handOver(w, w.last);
+      placed = true;
     } finally {
-      await end(w, w.last);
+      await end(w, w.last, placed);
       w.release();
       w.isRecovered();
     }
@@ -1064,7 +1095,7 @@ export function createWindow({ gui: settings, name, cli, workDir, idleMs, env, h
     if (pathname === OPEN_PATH) api.open();
     else if (pathname === CLOSE_PATH) api.close();
     const listed = await files.list();
-    answer(200, contract.answer({ ...status, requested, wanted }, listed));
+    answer(200, contract.answer({ ...api.status(), requested, wanted }, listed));
   }
 
   // A window nobody looks at for as long as an idle session lives closes by itself, in case no close arrives.
@@ -1081,7 +1112,7 @@ export function createWindow({ gui: settings, name, cli, workDir, idleMs, env, h
 
   const api = {
     adopt,
-    status: () => ({ ...status, version: win?.version ?? chosen, versions: gui.web ? ["browser", "cloud"] : ["cloud"] }),
+    status: () => ({ ...status, message: [status.message, ...forPerson.map((note) => note.text)].filter(Boolean).join(" "), version: win?.version ?? chosen, versions: gui.web ? ["browser", "cloud"] : ["cloud"] }),
     /** Path of the VNC socket while there is something to show. */
     vncSocket: () => (win?.desktop && !win.closing && !win.dead ? win.desktop.vncSocket : null),
     record: () => (win?.desktop && !win.dead ? win.desktop.record() : null),
@@ -1095,6 +1126,7 @@ export function createWindow({ gui: settings, name, cli, workDir, idleMs, env, h
       if (win?.sess) win.sess.lastSeen = Date.now();
     },
     open() {
+      if (!requested) forPerson.length = 0;
       requested = true;
       return api.start();
     },
