@@ -6,7 +6,8 @@
 // answer earlier than that, also when the page is gone.
 //
 // The CLI gets the token in its environment, or reads it from a file in XDG_RUNTIME_DIR (`gui.bridge.tokenFile`), which only
-// the plugin's user can read and which ends with the port.
+// the plugin's user can read and which ends with the port. A CLI that knows no token (`gui.bridge.token` is false) is let in
+// without one, as the desktop application does it; the port is on loopback.
 
 import { randomBytes } from "node:crypto";
 import fs from "node:fs";
@@ -15,7 +16,7 @@ import path from "node:path";
 import { createInterface } from "node:readline";
 
 /** `handle(method, params)` resolves with {ok, result} or {ok: false, error} and never rejects. */
-export async function startControl(handle, { tokenFile, stateDir }) {
+export async function startControl(handle, { bridge: { tokenFile, token: takesToken = true }, stateDir }) {
   const token = randomBytes(32).toString("hex");
   const sockets = new Set();
   const server = net.createServer((socket) => {
@@ -28,7 +29,7 @@ export async function startControl(handle, { tokenFile, stateDir }) {
       } catch {
         return socket.destroy(); // not the CLI
       }
-      const answer = request.token === token ? await handle(request.method, request.params ?? {}) : { ok: false, error: "bad token" };
+      const answer = !takesToken || request.token === token ? await handle(request.method, request.params ?? {}) : { ok: false, error: "bad token" };
       if (socket.writable) socket.write(`${JSON.stringify({ id: request.id, ...answer })}\n`);
     });
   });

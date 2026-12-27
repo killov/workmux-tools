@@ -10,8 +10,8 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
-import { InlineEngine, decode, encode } from "./fake-inline-engine.mjs";
-import { FakePage } from "./fake-page.mjs";
+import { decode, encode } from "./fake-inline-engine.mjs";
+import { InlinePage } from "./fake-page.mjs";
 import { COMMON, EDITOR, INLINE, TOKEN, VIEWER, choose, delay, waitFor, withPlugin as withAnyPlugin } from "./plugin.mjs";
 
 const withPlugin = (run, options = {}) => withAnyPlugin({ gui: INLINE, ...options }, run);
@@ -27,42 +27,6 @@ const inCloud = (run) => withPlugin(run, { web: null });
 const itemsIn = (file) => decode(fs.readFileSync(file));
 const listed = (plugin) => fs.readdirSync(plugin.work).filter((name) => !name.startsWith("."));
 const isPage = (state) => state.pid === process.pid; // the engine of the fake page runs in this process
-
-class InlinePage extends FakePage {
-  constructor(plugin, headers = EDITOR) {
-    super(plugin, headers, Object.assign(new InlineEngine(true), { inPage: true }));
-  }
-
-  document() {
-    return encode(this.engine.tab.items).toString("base64");
-  }
-
-  async state() {
-    const { path: docPath, title, dirty, space, inside } = await this.engine.run("inspect");
-    const { running, documents } = (await this.engine.run("ui")).session;
-    const { index: tab, revision } = documents.find((document) => document.active);
-    return { state: { path: docPath, name: title, revision, dirty, running, tab, inside }, context: { space } };
-  }
-
-  open({ doc, state: { path: docPath, name, dirty }, context }) {
-    this.engine.running = null;
-    this.engine.tabs.splice(this.engine.shown, 1);
-    this.engine.add({ items: decode(Buffer.from(doc, "base64")), path: docPath, title: name, dirty });
-    this.restore(context);
-  }
-
-  restore({ space }) {
-    this.engine.tab.space = space ?? "Model";
-  }
-
-  adopt(docPath) {
-    Object.assign(this.engine.tab, { path: docPath, title: path.basename(docPath), dirty: false });
-  }
-
-  get items() {
-    return this.engine.tab.items;
-  }
-}
 
 // A session with the saved document `name` [a], and a page that shows it.
 async function opened(plugin, name = "p.fake") {
@@ -520,7 +484,7 @@ test("sync checks the keys of such an application", () => {
     fs.mkdirSync(path.join(root, "own"));
     assert.equal(problems(INLINE), "");
     assert.match(problems({ ...INLINE, bridge: { ...INLINE.bridge, tokenEnv: "TOKEN" } }), /gui\.bridge/);
-    assert.match(problems({ ...INLINE, calls: { ...INLINE.calls, switch: undefined } }), /gui\.calls/);
+    assert.match(problems({ ...INLINE, calls: { ...INLINE.calls, close: undefined } }), /gui\.calls/);
     assert.match(problems({ ...INLINE, windowState: undefined }), /gui\.windowState/);
     assert.match(problems({ ...INLINE, typed: { ...INLINE.typed, code: "(" } }), /gui\.typed/);
     assert.match(problems({ ...INLINE, crashCopies: { dir: "../x", name: "x" } }), /gui\.crashCopies/);

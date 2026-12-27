@@ -1,24 +1,24 @@
 // Tests of the cloud version of the window with real programs, each skipped where its programs are missing:
 //   - Xvnc, openbox, zenity, xev and xdotool: a file dialog and several connections (the application stays the fake one);
-//   - Chromium (CHROME, or the headless shell of Playwright in ~/.cache): the page web/cloud.js against a display that
+//   - Chromium (see chromium.mjs): the page web/cloud.js against a display that
 //     answers exactly what the test wants.
 //
 //   npm ci --prefix craft-common && npm ci --prefix craft-common/gui && node --test craft-common/test/desktop.test.mjs
 
 import { after, before, describe, test } from "node:test";
 import assert from "node:assert/strict";
-import { spawn, spawnSync } from "node:child_process";
+import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 
 import { loadContract } from "../gui/contract.mjs";
-import { WebSocket } from "../gui/node_modules/ws/wrapper.mjs";
 import { InputFilter, SIZE_ENCODINGS } from "../gui/rfb.mjs";
 import { startWeb } from "../gui/web.mjs";
 import { CHECK_MS, retryDelay, watchPicture } from "../gui/web/first-frame.js";
-import { EDITOR, HANDSHAKE, UI_TOKEN, delay, socket, waitFor, withPlugin } from "./plugin.mjs";
+import { NO_CHROMIUM, startChromium } from "./chromium.mjs";
+import { HANDSHAKE, UI_TOKEN, delay, socket, waitFor, withPlugin } from "./plugin.mjs";
 
 const missing = ["Xvnc", "openbox", "zenity", "xev", "xdotool", "xprop", "xwininfo"].filter((name) => spawnSync("which", [name]).status !== 0);
 const skipReal = missing.length ? `not installed: ${missing.join(", ")}` : false;
@@ -193,40 +193,15 @@ describe("the first picture", () => {
   });
 });
 
-const CHROME = process.env.CHROME ?? fs.globSync(path.join(os.homedir(), ".cache/ms-playwright/chromium*/*/{chrome-headless-shell,chrome}"))[0];
-
-describe("the page in Chromium", { skip: CHROME ? false : "no Chromium, set CHROME" }, () => {
+describe("the page in Chromium", { skip: NO_CHROMIUM }, () => {
   let dir;
-  let chrome;
-  let send;
+  let chromium;
   before(async () => {
     dir = fs.mkdtempSync(path.join(os.tmpdir(), "fakewindow-"));
-    chrome = spawn(CHROME, ["--headless", "--no-sandbox", "--remote-debugging-port=0", `--user-data-dir=${path.join(dir, "chrome")}`, "about:blank"], { stdio: ["ignore", "ignore", "pipe"] });
-    const address = await new Promise((resolve) => {
-      let text = "";
-      chrome.stderr.on("data", (d) => {
-        text += d;
-        const found = text.match(/listening on (ws:\S+)/);
-        if (found) resolve(found[1]);
-      });
-    });
-    const ws = new WebSocket(address);
-    await new Promise((resolve) => ws.once("open", resolve));
-    const answers = new Map();
-    ws.on("message", (data) => {
-      const { id, result, error } = JSON.parse(data);
-      if (id) answers.get(id)(error ? Promise.reject(new Error(error.message)) : result);
-    });
-    let ids = 0;
-    send = (method, params, sessionId) =>
-      new Promise((resolve) => {
-        answers.set(++ids, resolve);
-        ws.send(JSON.stringify({ id: ids, method, params, sessionId }));
-      });
+    chromium = await startChromium();
   });
   after(async () => {
-    chrome.kill("SIGKILL");
-    await new Promise((resolve) => chrome.once("exit", resolve));
+    await chromium.stop();
     fs.rmSync(dir, { recursive: true, force: true });
   });
 
@@ -288,30 +263,9 @@ describe("the page in Chromium", { skip: CHROME ? false : "no Chromium, set CHRO
     return d;
   }
 
-  async function openPage(url) {
-    const { targetId } = await send("Target.createTarget", { url: "about:blank", width: 1000, height: 700 });
-    const { sessionId } = await send("Target.attachToTarget", { targetId, flatten: true });
-    const cdp = (method, params = {}) => send(method, params, sessionId);
-    await cdp("Network.enable");
-    await cdp("Network.setExtraHTTPHeaders", { headers: EDITOR });
-    await cdp("Page.enable");
-    await cdp("Page.navigate", { url });
-    const page = {
-      eval: async (expression) => (await cdp("Runtime.evaluate", { expression, awaitPromise: true, returnByValue: true })).result.value,
-      click: async (x, y) => {
-        for (const type of ["mousePressed", "mouseReleased"]) await cdp("Input.dispatchMouseEvent", { type, x, y, button: "left", clickCount: 1 });
-      },
-      key: (type, extra = {}) => cdp("Input.dispatchKeyEvent", { type, key: "a", code: "KeyA", text: type === "keyDown" ? "a" : undefined, windowsVirtualKeyCode: 65, ...extra }),
-      close: () => send("Target.closeTarget", { targetId }),
-      see: () => page.eval(`({ bar: document.getElementById("state").textContent, notice: document.getElementById("notice").hidden ? null : document.getElementById("notice-text").textContent, again: !document.getElementById("start").hidden, cloud: !document.getElementById("use-cloud").hidden })`),
-    };
-    await waitFor(() => page.eval(`Boolean(document.getElementById("state"))`), "the page");
-    return page;
-  }
-
   const withPage = (run) => async () => {
     const display = await startDisplay();
-    const page = await openPage(display.url);
+    const page = await chromium.open(display.url);
     try {
       await run(display, page);
     } finally {

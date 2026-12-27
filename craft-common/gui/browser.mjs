@@ -105,7 +105,7 @@ export async function startBrowser({ gui, name, cli, cliEnv, workDir, stateDir, 
   const control = await startControl(async (method, params) => {
     const answer = running && (await question(running, { type: "request", method, params }));
     return answer ? { ok: answer.ok, result: answer.result, error: answer.error } : { ok: false, error: "the page went away" };
-  }, { tokenFile: gui.bridge.tokenFile, stateDir });
+  }, { bridge: gui.bridge, stateDir });
 
   // -------------------------------------------------------------------------------------------
   // The machine's engine
@@ -150,10 +150,12 @@ export async function startBrowser({ gui, name, cli, cliEnv, workDir, stateDir, 
     }
     if (machineVersion !== committed.version) {
       const saved = !committed.dirty && isSaved(committed, committed.file, false);
-      session()?.notes.push(...(await openIn(machine, { ...committed, saved, context: null })), ...interrupted(halfDone ?? {}));
+      const opened = { ...committed, saved, context: null };
+      session()?.notes.push(...(await openIn(machine, opened)), ...interrupted(halfDone ?? {}));
       halfDone = null;
-      machineVersion = committed.version;
       machineContext = "{}";
+      if (opened.path !== committed.path) moved(opened);
+      machineVersion = committed.version;
     }
     if (committed.viewed) machine.viewed = viewKey(committed);
     const wanted = JSON.stringify(context);
@@ -162,6 +164,16 @@ export async function startBrowser({ gui, name, cli, cliEnv, workDir, stateDir, 
     // A step without a value, or for something that no longer exists, does not matter.
     for (const step of web.context.restore) if (hasValues(step, context)) await runCommand(step, context).catch(() => {});
     machineContext = wanted;
+  }
+
+  // The committed project had no file and got one, because the machine could not take it without.
+  function moved({ path: file, name: title }) {
+    if (personTouched) files.savedForPerson(file, 0);
+    Object.assign(committed, { path: file, name: title, dirty: false, version: ++version });
+    personTouched = false;
+    dropDraft();
+    tellProject();
+    for (const page of pages) follow(page, true);
   }
 
   const openJobs = async () => (gui.calls.jobs ? await ask(machine, "jobs") : []).filter((job) => !at(job, gui.jobFinished)).map((job) => JSON.stringify(job.id));
@@ -217,12 +229,14 @@ export async function startBrowser({ gui, name, cli, cliEnv, workDir, stateDir, 
     machineVersion = version;
     if (!committed.dirty) personTouched = false;
     if (same && committed.path && !committed.dirty) dropDraft();
-    for (const page of pages) {
-      if (!page.lease) continue;
-      // Only saved: the page keeps its undo history.
-      if (same && committed.path && !committed.dirty && page.lease.loaded && page.lease.version === version - 1) adopt(page);
-      else load(page);
-    }
+    for (const page of pages) follow(page, same && committed.path && !committed.dirty);
+  }
+
+  // The page gets the state that was just committed. Only `saved`, it keeps its undo history.
+  function follow(page, saved) {
+    if (!page.lease) return;
+    if (saved && page.lease.loaded && page.lease.version === version - 1) adopt(page);
+    else load(page);
   }
 
   // This document takes the place in front. A draft stays for when somebody returns to its tab; its content is what they find
@@ -328,11 +342,15 @@ export async function startBrowser({ gui, name, cli, cliEnv, workDir, stateDir, 
       note(page, `The project could not be opened in the browser: ${message.error}`);
       return lose(page, `cannot open the project: ${message.error}`);
     }
-    page.lease.loaded = true;
-    page.lease.state = message.state;
+    confirm(page.lease, message.state);
     if (page.lease.version !== version) return load(page);
-    contextByMachine = false;
     page.isLoaded();
+  }
+
+  function confirm(lease, state) {
+    lease.loaded = true;
+    lease.state = state;
+    if (lease.version === version) contextByMachine = false;
   }
 
   // The project was saved under `committed.path`; the page has the same content.
@@ -521,6 +539,8 @@ export async function startBrowser({ gui, name, cli, cliEnv, workDir, stateDir, 
     page.app = true;
     const lease = leases.get(message.lease);
     if (!driver && !page.readOnly) lead(page);
+    // The connection ended before the page could tell that it has the project.
+    if (lease && !lease.loaded && message.opened) confirm(lease, message.opened);
     const current = lease && lease.loaded && !lease.tainted && lease.version === version;
     const work = lease?.driver && !page.readOnly && message.person && message.doc;
     if (current && ((work && page === driver) || message.clean)) {
@@ -732,7 +752,7 @@ export async function startBrowser({ gui, name, cli, cliEnv, workDir, stateDir, 
     });
     const { api, commands: steps } = web;
     const described = web.context && { inspect: steps.inspect, keys: gui.context?.keys, ...web.context };
-    send(page, { type: "welcome", api, commands: steps, context: described, state: { ...gui.state, ...gui.windowState, inside: gui.context?.inside }, extension: gui.extension, projects: Object.keys(web.files ?? { [gui.extension]: {} }), noDocument: gui.noDocument, jobs: Boolean(gui.calls.jobs) });
+    send(page, { type: "welcome", api, commands: steps, context: described, state: { ...gui.state, ...gui.windowState, inside: gui.context?.inside }, extension: gui.extension, projects: Object.keys(web.files ?? { [gui.extension]: {} }), openAccept: web.openAccept, contentRevision: gui.contentRevision, noDocument: gui.noDocument, jobs: Boolean(gui.calls.jobs) });
     send(page, projectMessage());
     tellRoles();
   }
@@ -746,8 +766,7 @@ export async function startBrowser({ gui, name, cli, cliEnv, workDir, stateDir, 
     const { name: tool, arguments: args = {} } = params;
     // Text can hold several commands, and one for an output asks for its parameters.
     if (commands.isTyped(params)) return commands.hasCode(params) || commands.words(params).some((id) => listed([...web.machine, ...web.outputs], id)) ? "machine" : "page";
-    const steps = Array.isArray(args.steps) ? args.steps : [args];
-    const places = steps.map((step) => {
+    const places = commands.steps(args).map((step) => {
       const names = [tool, commands.stepName(step)];
       if (names.some((n) => listed(web.direct, n))) return "direct";
       if (names.some((n) => listed(web.outputs, n))) return "output";

@@ -1,0 +1,15 @@
+{
+  "name": "workmux-plugin-window",
+  "version": "0.1.0",
+  "private": true,
+  "description": "WorkMux plugin window: VNC client for the page and WebSocket server",
+  "license": "MIT",
+  "type": "module",
+  "engines": {
+    "node": ">=22"
+  },
+  "dependencies": {
+    "@novnc/novnc": "1.7.0",
+    "ws": "8.23.4"
+  }
+}

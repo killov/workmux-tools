@@ -8,7 +8,7 @@
 // `gui.recovery` it starts empty as well, and gets the document through the calls that open it headless. With `gui.agent`
 // all of that is up to agent.mjs.
 
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 
@@ -20,7 +20,8 @@ export const QUERY_TIMEOUT_MS = 20_000;
 const MAX_NAME = 100;
 const MAX_PATH = 500;
 const COPY_DIR = ".workmux-window-"; // in /work, the engines write nowhere else
-const SESSION = "copy"; // name of the only autosave in such a folder
+const SESSION = "copy"; // name of the only copy in such a folder
+const MAX_BYTES = 11 * 1024 * 1024; // of a document that goes to an engine as base64: its messages end at 16 MiB
 
 /** Value under a dotted key; undefined when a step is missing. The step `*` is the item of a list that is `active`. */
 export const at = (object, keys) => keys.split(".").reduce((o, k) => (k === "*" ? o?.find?.((item) => item.active) : o?.[k]), object);
@@ -89,7 +90,9 @@ export function createDocuments({ gui, stateDir, workDir, host, agent }) {
   const located = new WeakMap(); // backend -> { folder, name, path } of its document, see locate()
   const tabsDir = gui.autosave && path.join(stateDir, "home", gui.autosave.tabs);
   const crashDir = gui.crashCopies && path.join(stateDir, "home", gui.crashCopies.dir);
-  const hasTabs = Boolean(gui.calls.switch);
+  const hasTabs = Boolean(gui.calls.close);
+  // Does a document without a path go to the engine as bytes, because it cannot read one from outside /work?
+  const opensBytes = JSON.stringify(gui.calls.openAsNew ?? null).includes('"{data}"');
   const endings = new RegExp(`\\.(${[gui.extension, ...Object.keys(gui.web?.files ?? {})].join("|")})$`, "i");
 
   // One of `gui.calls` as JSON; an error answer of the engine throws. A list of calls answers {results}.
@@ -113,8 +116,8 @@ export function createDocuments({ gui, stateDir, workDir, host, agent }) {
     return json;
   }
 
-  // `none`: the last tab was closed, no document is open.
-  async function inspect(backend) {
+  // `none`: the last tab was closed, no document is open. With `gui.contentRevision` a copy is made, into `file` if given.
+  async function inspect(backend, file) {
     if (gui.agent) return (await agent).inspect(backend);
     const inWindow = backend.inWindow && gui.windowState;
     let json;
@@ -126,7 +129,8 @@ export function createDocuments({ gui, stateDir, workDir, host, agent }) {
     }
     const pick = (keys) => Object.fromEntries(Object.entries(keys).map(([key, dotted]) => [key, at(json, dotted)]));
     const state = pick(inWindow ? { ...gui.state, ...gui.windowState } : gui.state);
-    if (typeof state.revision === "string") state.revision = Number(state.revision.match(/\d+/)?.[0]);
+    if (gui.contentRevision) state.revision = await contentRevision(backend, file);
+    else if (typeof state.revision === "string") state.revision = Number(state.revision.match(/\d+/)?.[0]);
     // "LINE", in quotes when a script answered it.
     if (state.running) state.running = state.running.replaceAll('"', "").toLowerCase() || null;
     if (gui.autosave) state.path = await locate(backend, state);
@@ -137,6 +141,17 @@ export function createDocuments({ gui, stateDir, workDir, host, agent }) {
     return state;
   }
 
+  // The digest of the document, for an engine that does not count its changes.
+  async function contentRevision(backend, file) {
+    const copy = file ?? path.join(stateDir, `copy-${randomUUID()}.${gui.extension}`);
+    try {
+      await copyTo(backend, copy);
+      return createHash("sha256").update(fs.readFileSync(copy)).digest("hex").slice(0, 32);
+    } finally {
+      if (!file) fs.rmSync(copy, { force: true });
+    }
+  }
+
   // Has nobody changed the empty document `backend` started with, or was given?
   function isBlank(backend, { revision, name }) {
     const blank = blanks.get(backend);
@@ -145,9 +160,9 @@ export function createDocuments({ gui, stateDir, workDir, host, agent }) {
   }
 
   /** Gives `backend` an empty document and returns its state. */
-  async function openBlank(backend) {
+  async function openBlank(backend, file) {
     await ask(backend, "new");
-    const state = await inspect(backend);
+    const state = await inspect(backend, file);
     blanks.set(backend, state);
     return state;
   }
@@ -156,18 +171,24 @@ export function createDocuments({ gui, stateDir, workDir, host, agent }) {
   // that has nothing to save. An engine that writes other files than its copies (`trustDirty`) has to be believed.
   const isSaved = (state, copy, inWindow) => Boolean(state.path) && fs.existsSync(state.path) && (inWindow || gui.trustDirty ? !state.dirty : sameBytes(state.path, copy));
 
-  // Lets the application autosave its document and gives `take` the copy and what the application wrote about it.
-  async function autosave(backend, take) {
+  // Gives `use` a hidden folder in /work, the only place both the engines and this process write to.
+  async function inCopyDir(use) {
     const dir = fs.mkdtempSync(path.join(workDir, COPY_DIR));
     try {
-      await ask(backend, "saveCopy", { dir, session: SESSION });
-      const session = JSON.parse(fs.readFileSync(path.join(dir, `${SESSION}.json`), "utf8"));
-      const docPath = session[gui.autosave.path];
-      return take({ document: path.join(dir, `${SESSION}.${gui.extension}`), session, path: docPath ? path.resolve(workDir, docPath) : null });
+      return await use(dir);
     } finally {
       fs.rmSync(dir, { recursive: true, force: true });
     }
   }
+
+  // Lets the application autosave its document and gives `take` the copy and what the application wrote about it.
+  const autosave = (backend, take) =>
+    inCopyDir(async (dir) => {
+      await ask(backend, "saveCopy", { dir, session: SESSION });
+      const session = JSON.parse(fs.readFileSync(path.join(dir, `${SESSION}.json`), "utf8"));
+      const docPath = session[gui.autosave.path];
+      return take({ document: path.join(dir, `${SESSION}.${gui.extension}`), session, path: docPath ? path.resolve(workDir, docPath) : null });
+    });
 
   // The path of the document. `inspect` tells its folder and its name without the extension; the whole path is only in an
   // autosave, which is made again when one of the two changed.
@@ -201,8 +222,13 @@ export function createDocuments({ gui, stateDir, workDir, host, agent }) {
 
   // An application that would tell the person about every copy gives its bytes instead.
   async function copyTo(backend, file) {
-    if (gui.calls.read) fs.writeFileSync(file, (await ask(backend, "read")).data, "base64");
-    else await ask(backend, "saveCopy", { path: file });
+    if (gui.calls.read) return fs.writeFileSync(file, (await ask(backend, "read")).data, "base64");
+    if (!gui.copyInWork) return ask(backend, "saveCopy", { path: file });
+    return inCopyDir(async (dir) => {
+      const copy = path.join(dir, `${SESSION}.${gui.extension}`);
+      await ask(backend, "saveCopy", { path: copy });
+      fs.copyFileSync(copy, file);
+    });
   }
 
   async function capture(backend, inWindow) {
@@ -211,9 +237,9 @@ export function createDocuments({ gui, stateDir, workDir, host, agent }) {
     let state;
     if (gui.autosave) state = await copyWithState(backend, file);
     else {
-      state = await inspect(backend);
-      if (state.none) state = await openBlank(backend);
-      await copyTo(backend, file);
+      state = await inspect(backend, file);
+      if (state.none) state = await openBlank(backend, file);
+      if (!gui.contentRevision) await copyTo(backend, file);
     }
     return { ...state, file, saved: isSaved(state, file, inWindow), untouched: !state.path && isBlank(backend, state), viewed: inWindow || backend.viewed === viewKey(state) };
   }
@@ -295,18 +321,14 @@ export function createDocuments({ gui, stateDir, workDir, host, agent }) {
   };
 
   // Opens `doc` as unsaved under `docPath` (null: without a path) through the application's own recovery.
-  async function recover(backend, doc, docPath) {
-    const dir = fs.mkdtempSync(path.join(workDir, COPY_DIR));
-    try {
+  const recover = (backend, doc, docPath) =>
+    inCopyDir(async (dir) => {
       fs.copyFileSync(doc.file, path.join(dir, `${SESSION}.${gui.extension}`));
       // The application drops the path of a copy older than the file; a time is in whole seconds.
       const session = { ...doc.session, session: SESSION, [gui.autosave.path]: docPath, [gui.autosave.time]: Math.ceil(Date.now() / 1000) };
       fs.writeFileSync(path.join(dir, `${SESSION}.json`), JSON.stringify(session));
       await ask(backend, "recover", { dir, session: SESSION });
-    } finally {
-      fs.rmSync(dir, { recursive: true, force: true });
-    }
-  }
+    });
 
   // Where the agent and the person were in the document; what is not there any more is left out.
   async function restoreContext(backend, doc) {
@@ -336,6 +358,7 @@ export function createDocuments({ gui, stateDir, workDir, host, agent }) {
   }
 
   // Opens `doc` in `backend`, a headless engine or the window's (see show); returns what the agent has to know about it.
+  // One that had to be saved for it gets the path of its new file.
   async function openIn(backend, doc) {
     const notes = [];
     if (doc.untouched) return notes;
@@ -359,7 +382,14 @@ export function createDocuments({ gui, stateDir, workDir, host, agent }) {
         keepsPath = false;
       }
     }
-    if (!keepsPath) await ask(backend, "openAsNew", { path: doc.file, name: doc.name });
+    if (!keepsPath && opensBytes && fs.statSync(doc.file).size > MAX_BYTES) {
+      const file = keepInWork(doc);
+      await ask(backend, "open", { path: file });
+      Object.assign(doc, { path: file, name: (await inspect(backend)).name, saved: true, dirty: false });
+      notes.push(`The project is too large to move without a file and was saved as ${file}.`);
+      keepsPath = true;
+    }
+    if (!keepsPath) await ask(backend, "openAsNew", { path: doc.file, name: doc.name, ...(opensBytes && { file: `${doc.name}.${gui.extension}`, data: fs.readFileSync(doc.file, "base64") }) });
     // Whichever way the engine read it, it takes the document for saved.
     if (!doc.saved || !keepsPath) await ask(backend, "markDirty");
     return [...notes, ...(await restoreContext(backend, doc))];
@@ -399,7 +429,13 @@ export function createDocuments({ gui, stateDir, workDir, host, agent }) {
   async function keepOtherTabs(backend, doc) {
     const kept = [];
     if (!hasTabs) return kept;
-    for (let index = 0; await ask(backend, "switch", { index }).then(() => true, () => false); index++) {
+    // Without `switch` the tab in front is closed to get to the next one.
+    const next = async (index) => {
+      if (gui.calls.switch) return ask(backend, "switch", { index }).then(() => true, () => false);
+      if (index) await ask(backend, "close");
+      return !(await inspect(backend)).none;
+    };
+    for (let index = 0; await next(index); index++) {
       const { name, dirty } = await inspect(backend);
       if (!dirty) continue;
       const file = path.join(stateDir, `copy-${randomUUID()}.${gui.extension}`);
@@ -413,13 +449,24 @@ export function createDocuments({ gui, stateDir, workDir, host, agent }) {
     return kept;
   }
 
+  // The name of the document an autosave of the application holds; undefined for another file.
+  function crashName(entry) {
+    const name = entry.match(gui.crashCopies.name)?.[1];
+    if (!name || !gui.crashCopies.title) return name;
+    try {
+      return JSON.parse(fs.readFileSync(path.join(crashDir, `${name}.json`), "utf8"))[gui.crashCopies.title];
+    } catch {
+      return name; // The application ended before it wrote about the copy.
+    }
+  }
+
   // What the application saved by itself before it crashed: other tabs, and `doc` when it is newer than its last copy.
   function keepCrashCopies(doc) {
     const kept = [];
     if (!crashDir || !fs.existsSync(crashDir)) return kept;
     for (const entry of fs.readdirSync(crashDir)) {
-      const name = entry.match(gui.crashCopies.name)?.[1];
       const file = path.join(crashDir, entry);
+      const name = crashName(entry);
       if (!name || (name === doc.name && fs.statSync(file).mtimeMs <= doc.time)) continue;
       kept.push(keepInWork({ name, file }));
     }
@@ -449,7 +496,7 @@ export function createDocuments({ gui, stateDir, workDir, host, agent }) {
   }
 
   // Copies that a killed container left behind.
-  if (gui.autosave && fs.existsSync(workDir)) {
+  if ((gui.autosave || gui.copyInWork) && fs.existsSync(workDir)) {
     for (const entry of fs.readdirSync(workDir)) if (entry.startsWith(COPY_DIR)) fs.rmSync(path.join(workDir, entry), { recursive: true, force: true });
   }
 

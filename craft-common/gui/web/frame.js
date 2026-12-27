@@ -1,7 +1,8 @@
 // Runs in the frame of the version in the browser, before the application's own scripts.
 //
 //   - Media are File objects that read their bytes from the machine piece by piece (workmuxFile).
-//   - Files the person picks or drops go to the page around, which puts them into /work first.
+//   - Files the person picks or drops go to the page around, which puts them into /work first. An application that keeps
+//     pictures inside its project takes them itself (`gui.web.openAccept`): then only projects to open go there.
 //   - The page around hears when the person does something.
 //   - The application gets no storage of its own: it would copy the media there and mix the projects of several windows.
 
@@ -39,17 +40,38 @@
     return file;
   };
 
+  const opens = parent.workmuxOpens;
+  const hasProject = (files) => [...files].some(({ name }) => opens.projects.some((ending) => name.toLowerCase().endsWith(`.${ending}`)));
   const { click } = HTMLElement.prototype;
   const pick = (multiple) => {
     const input = Object.assign(document.createElement("input"), { type: "file", multiple });
     input.onchange = () => tell({ type: "workmux:files", files: [...input.files] });
     click.call(input);
   };
-  // An application that opens files through a field of its own never hears of the choice.
-  HTMLInputElement.prototype.click = function () {
-    if (this.type === "file") pick(this.multiple);
-    else click.call(this);
-  };
+  const tellInput = () => tell({ type: "workmux:input" });
+  if (opens) {
+    window.addEventListener(
+      "change",
+      (event) => {
+        const { type, accept, files } = event.target;
+        if (type !== "file") return;
+        // The click that opened the dialog may be minutes ago.
+        tellInput();
+        // A project can also be picked to compare it or to take slides from it.
+        if (accept !== opens.accept || !hasProject(files)) return;
+        event.stopImmediatePropagation();
+        tell({ type: "workmux:files", files: [...files] });
+        event.target.dispatchEvent(new Event("cancel"));
+      },
+      true,
+    );
+  } else {
+    // An application that opens files through a field of its own never hears of the choice.
+    HTMLInputElement.prototype.click = function () {
+      if (this.type === "file") pick(this.multiple);
+      else click.call(this);
+    };
+  }
   // The application takes the rejection for a cancelled dialog.
   window.showOpenFilePicker = ({ multiple = false } = {}) => {
     pick(multiple);
@@ -60,11 +82,14 @@
     "drop",
     (event) => {
       event.preventDefault();
+      // A drag from another window brings no other event of the pointer.
+      tellInput();
+      if (opens && !hasProject(event.dataTransfer?.files ?? [])) return;
       event.stopImmediatePropagation();
       if (event.dataTransfer?.files.length) tell({ type: "workmux:files", files: [...event.dataTransfer.files] });
     },
     true,
   );
 
-  for (const type of ["pointerdown", "pointerup", "keydown", "wheel", "touchend", "paste"]) window.addEventListener(type, () => tell({ type: "workmux:input" }), { capture: true, passive: true });
+  for (const type of ["pointerdown", "pointerup", "keydown", "wheel", "touchend", "paste"]) window.addEventListener(type, tellInput, { capture: true, passive: true });
 })();

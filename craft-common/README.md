@@ -169,10 +169,14 @@ that no CLI can reach, but whose own AI agent works in its window, is driven [th
   unsaved document is opened with `recover`, which keeps its path and does not touch the file. The application starts empty
   and gets the document through the bridge. Afterwards `context` restores the place in the document. Unsaved documents of
   other tabs, which the application left for its recovery, become `/work/<name>-window-<time>.<extension>`.
-- **Without `gui.recovery` and `gui.autosave`** (CADCraft) the application starts empty as well and gets the document
+- **Without `gui.recovery` and `gui.autosave`** (CADCraft, DeckCraft) the application starts empty as well and gets the document
   through the calls that open it headless: `close` the tab in front, then `open` or `openAsNew`. An application with tabs
   moves the one in front; unsaved documents of the others become `/work/<name>-window-<time>.<extension>`, after a crash
-  from the application's own autosaves (`crashCopies`).
+  from the application's own autosaves (`crashCopies`). Without `calls.switch` the tabs are closed one by one to get to the
+  next. An unsaved document that goes to the engine as bytes (`{data}` in `openAsNew`) and is larger than 11 MB does not fit
+  into a message: it is saved as such a file first, and the bot is told.
+- **File dialogs that block** (`gui.blockingDialogs`). DeckCraft answers nothing while its file dialog is open, so one that
+  opens during a call of the bot is closed at once, and one a person left open before the window closes or moves.
 - **A command line** (`gui.typed`). A typed command can wait for input, and the next text is that input whoever sends
   it. Text of the bot is therefore refused while a person is in the middle of a command. A move ends a waiting command; the bot
   is told.
@@ -269,7 +273,8 @@ the agent's session stay on the machine. Neither Xvnc nor the desktop applicatio
 - **Where a call runs.** The CLI of the session runs in bridge mode against `control.mjs` as in the Cloud version. A
   command in `direct` asks the machine about its jobs; one in `outputs` only writes files there; one in `machine`, and
   every call that names a file (`namesFile` of `server.mjs`), may change the project there and the page loads the result;
-  everything else runs in the page. A batch with one step for the machine runs there whole.
+  everything else runs in the page. A batch (a list of objects in `steps` or `commands`) with one step for the machine runs
+  there whole.
 - **Every call happens once.** A call is done when the page's state after it is committed. A page that closes, is hidden,
   stops drawing for 6 s or does not answer in 25 s loses its *lease*: nothing it did in the call is taken over, the
   machine opens the committed state and runs the call. The agent gets a normal result.
@@ -281,7 +286,12 @@ the agent's session stay on the machine. Neither Xvnc nor the desktop applicatio
   one in front stay in the page; another tab in front counts as another project. A file of another format than
   `extension` (`files`) has a name with the extension added in the page and is written by the application's CLI on the machine
   (`convert`); the first save keeps the original as `backup`, and
-  later ones leave it as long as nobody else writes the file.
+  later ones leave it as long as nobody else writes the file. An application whose `saveAs` takes no path names a project
+  after the file it came in: the page keeps track of which path a name stands for, and calls a second project of the same
+  name `<name> (2)`.
+- **Revisions from the content** (`gui.contentRevision`). For an engine that does not count its changes the digest of the
+  project stands for the revision. The project is read for it with every call, on both sides, so a large one makes every call
+  slower.
 - **A page that returns** goes on when nothing changed, loads the current state when it did, and brings the person's
   changes made meanwhile. When both sides changed the project, the person's is kept as
   `/work/<name>-window-<time>.<extension>` and both are told.
@@ -299,7 +309,7 @@ then the data):
 
 | From the server | |
 | --- | --- |
-| `welcome` | `api`, `commands`, `context`, `state`, `extension`, `noDocument` from `gui`, `projects` (extensions that open as a project), `jobs` (does an export have progress?) |
+| `welcome` | `api`, `commands`, `context`, `state`, `extension`, `noDocument` from `gui`, `projects` (extensions that open as a project), `openAccept`, `contentRevision`, `jobs` (does an export have progress?) |
 | `role` | `driver`, `taken` (another page drives), `readOnly` |
 | `project` | `path`, `name`, `dirty`, `draft`, `problem` to show |
 | `load` | `lease`, `doc` (text, or base64), `state`, `context`, `media`, `fit` (nobody has seen it: show all of it): open this state |
@@ -311,7 +321,7 @@ then the data):
 
 | From the page | |
 | --- | --- |
-| `hello` | the application runs, or the page is back; with the last `lease` and what changed since |
+| `hello` | the application runs, or the page is back; with the last `lease` and what changed since, and `opened`, the state right after the load, in case `loaded` was lost |
 | `alive` | every 2 s, only while the browser draws; `input`: the person did something |
 | `away` | the page is hidden or ends |
 | `loaded`, `answer`, `snapshot` | answers to `load` (with the `state` of the application), `request` and `snapshot` |
@@ -351,34 +361,38 @@ calls the tools of the window's own session and asks an OpenAI-compatible servic
 ### The `gui` key
 
 [`filmcraft/craft.json`](../filmcraft/craft.json) is a complete example, [`anicraft/craft.json`](../anicraft/craft.json) one with `autosave`,
-[`cadcraft/craft.json`](../cadcraft/craft.json) one with tabs, a command line and a token in a file. `sync.mjs` checks the keys.
+[`cadcraft/craft.json`](../cadcraft/craft.json) one with tabs, a command line and a token in a file,
+[`deckcraft/craft.json`](../deckcraft/craft.json) one without a token, a count of changes and a way to switch tabs. `sync.mjs` checks the keys.
 
 | Key | Meaning |
 | --- | --- |
 | `port` | `ui.port` of the manifest |
 | `command`, `args` | the desktop program and its arguments; `{port}` is the control port on 127.0.0.1 |
 | `emptyArgs`, `openArgs` | only with `recovery`: further arguments to start with an empty document, or with the saved file `{path}` |
-| `recovery` | optional, not with `autosave`; without either `calls` needs `new`, `close` and `switch`. How to start with an unsaved document: files the application offers for recovery after a crash. `dir` (in the window's `HOME`; its parent is emptied first), the names `snapshot` and `session`, the `content` of the session file (`{path}`, `{name}`, `{time}`, `{bytes}`) and the arguments `args` |
+| `recovery` | optional, not with `autosave`; without either `calls` needs `new` and `close`. How to start with an unsaved document: files the application offers for recovery after a crash. `dir` (in the window's `HOME`; its parent is emptied first), the names `snapshot` and `session`, the `content` of the session file (`{path}`, `{name}`, `{time}`, `{bytes}`) and the arguments `args` |
 | `autosave` | instead of `emptyArgs`, `openArgs` and `recovery`, not together with `web`: the application opens and copies documents through its autosave and recovery (`calls.saveCopy` and `recover` with a folder `{dir}` and the name `{session}`; the files are `{session}.<extension>` and `{session}.json`). `path`, `name` and `time` (whole seconds) are keys of the JSON file, `tabs` the folder in the window's `HOME` where the application keeps its own autosaves |
-| `crashCopies` | optional, not with `autosave`: the application's own autosaves, `dir` in the window's `HOME` and `name`, a regular expression for the file names with the document's name as its group |
-| `bridge` | `args` of `<app>-cli mcp` that connect it to the application (the switch and the form of the address differ: `--bridge 127.0.0.1:{port}`, `--connect …`, `--attach {port}`; `{work}` is `/work`) and `tokenEnv`, the variable both sides read the control token from, or `tokenFile`, the name of the file (with `{port}`) in `XDG_RUNTIME_DIR` where the application leaves its own |
+| `crashCopies` | optional, not with `autosave`: the application's own autosaves, `dir` in the window's `HOME` and `name`, a regular expression for the file names with the document's name as its group; `title` is the key with the name in the JSON file next to the copy, for an application that numbers its copies |
+| `bridge` | `args` of `<app>-cli mcp` that connect it to the application (the switch and the form of the address differ: `--bridge 127.0.0.1:{port}`, `--connect …`, `--attach {port}`; `{work}` is `/work`) and `tokenEnv`, the variable both sides read the control token from, or `tokenFile`, the name of the file (with `{port}`) in `XDG_RUNTIME_DIR` where the application leaves its own, or `token` `false` for an application whose control port on 127.0.0.1 asks for none |
 | `extension` | of the document files |
-| `calls` | tool calls (`name`, `arguments`) for `inspect`, `saveCopy` (`{path}`), `open` (`{path}`), `openAsNew` (`{path}`, `{name}`; a document without a path, also in place of an unsaved one), `markDirty` (makes the engine take the open document for unsaved without changing it, e.g. a step and its undo), `jobs` (a list), `ui` and `dismiss` (closes a dialog). `jobs` is left out when nothing runs in the background, `ui` and `dismiss` when the application cannot tell its dialogs; file dialogs are always seen. `inspect` can be a list of calls, its answer is then `{"results": […]}`; `dismiss` as well, also with requests `{method, params}` of the control protocol that no tool has. Optional: `inspectWindow` (a list) in place of `inspect` in the window, `read` (answers the document in `data` as base64) in place of `saveCopy`, `prepare` (after each start of the application) and `fit` (shows all of a document nobody has seen). With tabs all of `new`, `close` and `switch` (`{index}`). With `autosave` instead: `inspect`, `saveCopy`, `new` (an empty document in place of any other, with the settings the headless engine has), `open` and `recover` |
-| `state` | where the answer of `inspect` has `path`, `name`, `revision` and `dirty`; further keys may be added for `sameDocument`. With `autosave` `folder` and `name` (without the extension) take the place of `path`, which is read from an autosave. `revision` only has to differ between states, also of two tabs; it may go back with an undo; in a text the first number counts. `running` is the command that waits for input. The step `*` in a key is the item of a list with `active` |
+| `calls` | tool calls (`name`, `arguments`) for `inspect`, `saveCopy` (`{path}`), `open` (`{path}`), `openAsNew` (`{path}`, `{name}`; a document without a path, also in place of an unsaved one; or its bytes `{data}` as base64 and `{file}`, the name with the extension), `markDirty` (makes the engine take the open document for unsaved without changing it, e.g. a step and its undo), `jobs` (a list), `ui` and `dismiss` (closes a dialog). `jobs` is left out when nothing runs in the background, `ui` and `dismiss` when the application cannot tell its dialogs; file dialogs are always seen. `inspect` can be a list of calls, its answer is then `{"results": […]}`; `dismiss` as well, also with requests `{method, params}` of the control protocol that no tool has. Optional: `inspectWindow` (a list) in place of `inspect` in the window, `read` (answers the document in `data` as base64) in place of `saveCopy`, `prepare` (after each start of the application) and `fit` (shows all of a document nobody has seen). With tabs `new` and `close`, and `switch` (`{index}`) when it fails for a tab that does not exist. With `autosave` instead: `inspect`, `saveCopy`, `new` (an empty document in place of any other, with the settings the headless engine has), `open` and `recover` |
+| `state` | where the answer of `inspect` has `path`, `name`, `revision` and `dirty`; further keys may be added for `sameDocument`. With `autosave` `folder` and `name` (without the extension) take the place of `path`, which is read from an autosave. `revision` only has to differ between states, also of two tabs; it may go back with an undo; in a text the first number counts; it is left out with `contentRevision`. `running` is the command that waits for input. The step `*` in a key is the item of a list with `active` |
 | `windowState` | only with `calls.inspectWindow`: the keys of `state` that are elsewhere in its answer, and `tab`, which tells the front document from others |
 | `context` | optional, not with `recovery`: `keys` (name → key in the answer of `inspect`), `restore` (tool calls with `{name}`; one that fails is left out) and optionally `inside`, a key that is not empty while a part of the document is open for editing (it is closed by the move, and the bot is told) |
 | `sameDocument` | keys of `state` that must be equal after the move |
 | `untouchedRevision` | highest `revision` of a document nobody has changed, in an engine that has just started |
 | `untouchedName` | optional; the name of the empty document it starts with |
-| `noDocument` | optional, only with `calls.switch`: a part of the error of `inspect` when every tab is closed |
+| `contentRevision` | optional, `true` for an engine that does not count its changes: the digest of a copy is the revision. Copies of the same document must have the same bytes, in the page as well |
+| `copyInWork` | optional, `true` for an engine that writes nowhere but `/work`: copies are made in a hidden folder `/work/.workmux-window-*` that is removed at once |
+| `noDocument` | optional, only with `calls.close`: a part of the error of `inspect` when every tab is closed |
 | `trustDirty` | optional, `true` when the engine writes other bytes into a file than into a copy: its `dirty` decides, not the content |
 | `jobFinished` | key of a job that is true when it is done; this and the next only with `calls.jobs` |
 | `jobStarted` | key of the job in the answer of a call that goes on in the background; the `path` next to it is the file it writes |
-| `dialogs`, `dialogResult` | only with `calls.ui`: keys in the answer of `ui` that are set while a dialog is open, and the key in the answer of a command that opened one (not with `typed`, where `ui` is asked after each typed call) |
+| `dialogs`, `dialogResult` | only with `calls.ui`: keys in the answer of `ui` that are set while a dialog is open, and the key in the answer of a command that opened one (optional; without it `ui` is asked after each call, with `typed`, which excludes it, after each typed one) |
+| `blockingDialogs` | optional, `true` when the application answers nothing while a file dialog is open |
 | `typed` | optional; tools that take commands as text: `tools` (name → argument with the text), `list` (a tool call that answers `[{id, aliases}]`) and `code`, a regular expression for text that holds a program or a file name and must run on the machine |
 | `discardCommands` | command ids that replace the document without asking |
 | `openCommands` | optional; tools and command ids that bring another document to the front, by default those of `calls.open` and `openAsNew` |
-| `exports` | optional; command ids that only write files and may take long |
+| `exports` | optional; tools and command ids that only write files and may take long |
 | `settings` | optional; JSON files in the window's `HOME` and the values set in them before each start (no welcome dialog, no auto-save into `/work`) |
 | `blockedHosts` | optional; hosts the application cannot reach, i.e. where it looks for updates; everything else passes |
 | `web` | optional; the version in the browser, see below |
@@ -400,8 +414,9 @@ Keys of `gui.web`; commands are lists of `{id, params}` run through the applicat
 | --- | --- |
 | `sha256` | of `<app>-web-<version>.zip` in the release of `version` |
 | `api` | name of the application's object in the page (`window.<api>`), and the prefix of its messages `<api>:ready` and `<api>:save` |
-| `commands` | `inspect`, `saveCopy` (`{path}`), `saveAs` (`{path}`), `openAsNew` (`{path}`, `{name}`), `markDirty`, optionally `fit`. For projects as bytes, only with `calls.switch`: `read` (base64 in `data`), `new` and `close` in place of `saveCopy`, `open` and `openAsNew` with `{data}` and `{name}`. A step can also be a request `{method, params}`; the answer of several is `{"results": […]}` |
+| `commands` | `inspect`, `saveCopy` (`{path}`), `saveAs` (`{path}`), `openAsNew` (`{path}`, `{name}`), `markDirty`, optionally `fit`. For projects as bytes, only with `calls.close`: `read` (base64 in `data`), `new` and `close` in place of `saveCopy`, `open` and `openAsNew` with `{data}` and `{name}` or `{file}` (the name with the extension), `saveAs` without `{path}` when the application names the project by itself. A step can also be a request `{method, params}`; the answer of several is `{"results": […]}` |
 | `files` | optional, only with `commands.read`: extensions the application opens as a project → `backup` (the extension of the copy the first save keeps) and `convert` (arguments of `<app>-cli` with `{from}` and `{to}`, for a format the page cannot write) |
+| `openAccept` | optional, only with `commands.read`: the `accept` attribute of the application's own dialog that opens a project. Only projects picked there or dropped go to `/work` and open; pictures and other files stay with the application, for one that keeps them inside its project |
 | `context` | optional; what the project file does not hold: `inspect` (commands), `keys` (name → key in the answer) and `restore` (commands with `{name}`; one without a value is left out). With `gui.context` only `restore`, the rest is taken from there |
 | `run` | the tool call `{name, arguments}` that runs the command `{id}` with `{params}` in the headless engine |
 | `export` | the "Export" button: `steps` (one command with `{path}`), `extension`, and with `calls.jobs` the keys `progress` and `error` of the job |
@@ -479,13 +494,13 @@ plugins without `gui`; a change inside them, or in `gui/`, changes only the file
 `web:begin` and `web:end` in `Dockerfile.in` and `gui.web`.
 
 The bridge tests run `server.mjs` against a fake CLI (`test/fake-cli.mjs`) and a fake `lame` (`test/fake-lame.mjs`), the
-window tests against a fake desktop (`test/fake-desktop.mjs`; `test/tabs.test.mjs` with an engine for `autosave`, `test/inline.test.mjs` with one for tabs, a command line and projects as bytes, `test/agent.test.mjs` with one behind an AI agent), those of the version in the browser against a fake page
+window tests against a fake desktop (`test/fake-desktop.mjs`; `test/tabs.test.mjs` with an engine for `autosave`, `test/inline.test.mjs` with one for tabs, a command line and projects as bytes, `test/named.test.mjs` with one without a token, revisions and `switch`, `test/agent.test.mjs` with one behind an AI agent), those of the version in the browser against a fake page
 (`test/fake-page.mjs`). `test/desktop.test.mjs` needs real programs and skips what is missing: Xvnc, openbox, zenity, xev,
-xdotool, xprop and xwininfo for the file dialog and the connections, Chromium (`CHROME`) for `web/cloud.js`. `test/` is not copied into the
+xdotool, xprop and xwininfo for the file dialog and the connections, Chromium (`CHROME`) for `web/cloud.js`; `test/named.test.mjs` runs `web/browser.js` in it with a small application in the frame. `test/` is not copied into the
 plugins:
 
 ```bash
 npm ci --prefix craft-common
 npm ci --prefix craft-common/gui
-node --test craft-common/test/bridge.test.mjs craft-common/test/window.test.mjs craft-common/test/tabs.test.mjs craft-common/test/browser.test.mjs craft-common/test/inline.test.mjs craft-common/test/agent.test.mjs craft-common/test/desktop.test.mjs
+node --test craft-common/test/bridge.test.mjs craft-common/test/window.test.mjs craft-common/test/tabs.test.mjs craft-common/test/browser.test.mjs craft-common/test/inline.test.mjs craft-common/test/named.test.mjs craft-common/test/agent.test.mjs craft-common/test/desktop.test.mjs
 ```

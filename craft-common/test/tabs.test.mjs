@@ -158,6 +158,22 @@ describe("the agent goes on", () => {
     assert.deepEqual((await s.inspect()).items, ["a"]);
   }));
 
+  test("a file dialog a person opens during a step stays open, the step has its own answer", tabs(async (plugin) => {
+    const s = await plugin.session();
+    await plugin.open();
+    const added = s.call("add", { item: "a", ms: 1_500 });
+    await delay(300);
+    await plugin.person("file dialog");
+    await waitFor(() => running(plugin.dir, "zenity").length, "the dialog");
+    const { error, text } = await added;
+    assert.equal(error, false);
+    assert.doesNotMatch(text, /cancelled/);
+    assert.equal(running(plugin.dir, "zenity").length, 1);
+    process.kill(running(plugin.dir, "zenity")[0]);
+    await waitFor(() => !running(plugin.dir, "zenity").length, "the end of the dialog");
+    assert.deepEqual((await s.inspect()).items, ["a"]);
+  }));
+
   for (const [what, leave] of [["the page closes", (ws) => ws.close()], ["the network breaks", (ws) => ws.terminate()]]) {
     test(`${what} during its steps: each happens once`, tabs(async (plugin) => {
       const s = await plugin.session();

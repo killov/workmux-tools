@@ -1,8 +1,8 @@
 {
   "$schema": "https://app.workmux.com/schemas/workmux-plugin.v1.json",
   "version": 1,
-  "pluginVersion": "1.1.2",
-  "changelog": "Internal: the shared window code learned to work through an application's own AI agent and to keep a minimum desktop size, for Craft Anything. Nothing changes for AniCraft.",
+  "pluginVersion": "1.1.3",
+  "changelog": "Internal: the shared window code learned to work with an application that neither counts its changes nor switches its tabs, for DeckCraft. Nothing changes for AniCraft.",
   "slug": "anicraft",
   "name": "AniCraft",
   "description": "Headless 2D vector animation in the style of Flash/Animate (AniCraft from ArtCraft, open source, written in Rust). Draws shapes and paths, builds symbols, keyframes, motion and shape tweens on a timeline with layers and scenes, imports SVG, images and sound, runs any of its engine commands, renders PNG frames and exports animated GIF, MP4, WebM, Lottie JSON, SVG and PNG frames, sprite sheets and HTML.",

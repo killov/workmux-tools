@@ -10,5 +10,103 @@
   "aptPackages": [],
   "hideTools": ["^screenshot$", "^call_app$", "^pointer$", "^select_tool$", "^key$", "^type_text$"],
   "callTimeoutMs": 300000,
-  "base64Formats": { "png": "png", "data": "deckcraft" }
+  "base64Formats": { "png": "png", "data": "deckcraft" },
+  "gui": {
+    "port": 8081,
+    "command": "deckcraft",
+    "args": ["--control", "{port}"],
+    "bridge": { "args": ["--connect", "127.0.0.1:{port}"], "token": false },
+    "extension": "deckcraft",
+    "crashCopies": { "dir": ".local/share/deckcraft/recovery", "name": "^(\\d+)\\.deckcraft$", "title": "title" },
+    "calls": {
+      "inspect": [
+        { "name": "run_command", "arguments": { "command": "file.info", "params": {} } },
+        { "name": "inspect_document", "arguments": {} }
+      ],
+      "saveCopy": { "name": "run_command", "arguments": { "command": "file.export", "params": { "path": "{path}" } } },
+      "open": { "name": "run_command", "arguments": { "command": "file.open", "params": { "path": "{path}" } } },
+      "openAsNew": { "name": "run_command", "arguments": { "command": "file.openBytes", "params": { "name": "{file}", "data": "{data}" } } },
+      "markDirty": { "name": "run_command", "arguments": { "command": "show.setup", "params": {} } },
+      "new": { "name": "run_command", "arguments": { "command": "file.new", "params": {} } },
+      "close": { "name": "run_command", "arguments": { "command": "file.close", "params": {} } },
+      "ui": { "name": "call_app", "arguments": { "method": "ui.inspect", "params": {} } },
+      "dismiss": { "name": "call_app", "arguments": { "method": "ui.dialog.close", "params": {} } }
+    },
+    "state": { "path": "results.0.path", "name": "results.0.title", "dirty": "results.0.dirty", "slides": "results.0.slides" },
+    "sameDocument": ["path", "name", "slides"],
+    "noDocument": "no presentation open",
+    "contentRevision": true,
+    "copyInWork": true,
+    "trustDirty": true,
+    "untouchedRevision": 0,
+    "context": {
+      "keys": { "slide": "results.1.selection.slide", "shapes": "results.1.selection.shapes" },
+      "restore": [
+        { "name": "run_command", "arguments": { "command": "slide.go", "params": { "index": "{slide}" } } },
+        { "name": "run_command", "arguments": { "command": "edit.select", "params": { "ids": "{shapes}" } } }
+      ]
+    },
+    "dialogs": ["dialog"],
+    "blockingDialogs": true,
+    "openCommands": ["new_presentation", "open_presentation", "file.new", "file.open", "file.adopt", "file.openBytes", "file.recovery.open", "window.next"],
+    "exports": ["export", "file.export"],
+    "discardCommands": ["file.close", "file.revert", "app.closePresentation"],
+    "blockedHosts": ["api.github.com", "github.com"],
+    "web": {
+      "sha256": "3196e537fcfab538aaa2e88584bc74e29bb584459b916ab584ac22fbafe32db5",
+      "api": "deckcraft",
+      "commands": {
+        "inspect": [{ "id": "file.info" }, { "method": "document.inspect" }],
+        "read": [{ "id": "file.saveBytes", "params": { "format": "deckcraft" } }],
+        "new": [{ "id": "file.new" }],
+        "close": [{ "id": "file.close" }],
+        "open": [{ "id": "file.openBytes", "params": { "name": "{file}", "data": "{data}" } }],
+        "saveAs": [{ "id": "file.saveAs" }],
+        "openAsNew": [{ "id": "file.openBytes", "params": { "name": "{file}", "data": "{data}" } }],
+        "markDirty": [{ "id": "show.setup" }]
+      },
+      "context": {
+        "restore": [
+          { "id": "slide.go", "params": { "index": "{slide}" } },
+          { "id": "edit.select", "params": { "ids": "{shapes}" } }
+        ]
+      },
+      "files": {
+        "deckcraft": {},
+        "pptx": { "backup": "pptx.bak", "convert": ["convert", "{from}", "{to}"] },
+        "ppsx": { "backup": "ppsx.bak", "convert": ["convert", "{from}", "{to}"] },
+        "potx": { "backup": "potx.bak", "convert": ["convert", "{from}", "{to}"] }
+      },
+      "openAccept": ".deckcraft,.pptx,.potx,.ppsx,.txt,.md",
+      "run": { "name": "run_command", "arguments": { "command": "{id}", "params": "{params}" } },
+      "export": { "steps": [{ "id": "file.export", "params": { "path": "{path}" } }], "extension": "pdf" },
+      "direct": [],
+      "outputs": ["render_slide", "export", "file.export", "file.render", "file.saveBytes"],
+      "machine": [
+        "new_presentation",
+        "open_presentation",
+        "save_presentation",
+        "file.new",
+        "file.open*",
+        "file.adopt",
+        "file.save*",
+        "file.close",
+        "file.revert",
+        "file.recovery.*",
+        "window.next",
+        "font.*",
+        "insert.dateTime",
+        "review.spelling",
+        "review.dictionary",
+        "review.addToDictionary",
+        "review.compare",
+        "review.revisions",
+        "review.accept",
+        "review.reject",
+        "review.endCompare"
+      ],
+      "undo": ["edit.undo", "edit.redo"],
+      "discardCommands": []
+    }
+  }
 }

@@ -24,6 +24,8 @@ export function createCommands({ gui, ask }) {
       if (!typed || ids.size) return;
       for (const { id, aliases = [] } of await ask(backend, typed.list)) for (const name of [...aliases, id]) ids.set(name.toLowerCase(), id);
     },
+    /** The commands of a call: a batch has them in `steps` or `commands`, any other call is one itself. */
+    steps: (args = {}) => [args.steps, args.commands].find((list) => Array.isArray(list) && list.every((step) => step && typeof step === "object")) ?? [args],
     /** The id a step names. An application with a command line takes it in any case, but neither aliases nor prefixes. */
     stepName(step) {
       const id = step?.id ?? step?.command;

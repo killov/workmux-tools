@@ -14,7 +14,7 @@ const CHECK_MS = 250;
 const REST_MS = 500; // changes are sent once the person rests this long …
 const BUSY_MS = 2_000; // … and at least this often while they do not
 const IDLE_CHECK_MS = 5_000; // the application also changes the project by itself, e.g. when an import ends
-const PERSON_MS = 10_000; // a change this long after the last input is still the person's
+const PERSON_MS = 10_000; // a change that begins this long after the last input is still the person's
 const RESEND_MS = 5_000;
 const UPLOAD_PART = 1024 * 1024;
 const NARROW = 1000; // the application does not fit into less; a narrower page shows it scaled down
@@ -43,6 +43,20 @@ function fill(template, values) {
 // Has `values` something for every "{key}" of the command?
 const hasValues = (command, values) => Object.values(fill(command.params ?? {}, values)).every((v) => v != null && !/^\{\w+\}$/.test(v));
 
+// Tells contents apart (cyrb53); crypto.subtle is missing on a page without https.
+function digest(text) {
+  let a = 0xdeadbeef;
+  let b = 0x41c6ce57;
+  for (let i = 0; i < text.length; i++) {
+    const code = text.charCodeAt(i);
+    a = Math.imul(a ^ code, 2654435761);
+    b = Math.imul(b ^ code, 1597334677);
+  }
+  a = Math.imul(a ^ (a >>> 16), 2246822507) ^ Math.imul(b ^ (b >>> 13), 3266489909);
+  b = Math.imul(b ^ (b >>> 16), 2246822507) ^ Math.imul(a ^ (a >>> 13), 3266489909);
+  return `${(b >>> 0).toString(16)}-${(a >>> 0).toString(16)}`;
+}
+
 function graphicsMissing() {
   if (navigator.gpu) return false;
   return !document.createElement("canvas").getContext("webgl2");
@@ -62,11 +76,15 @@ export function start({ status, changed }) {
   let chain = Promise.resolve(); // steps in the application, one after another
   let lease = null; // of the state the server gave this page; null while the page counts for nothing
   let lastLease = null;
+  let opened = null; // state of the project right after its load
   let newest = null; // the last `load` that arrived
   let aliases = new Map(); // path on the machine -> { id, alias } of a file the application knows under another name
+  let taken = new Set(); // names the documents in the application's tabs have, see saveAs()
+  let content = null; // the project when it was last read for its revision: { rest, doc, revision }
   const ours = []; // names of files the application hands over because this page told it to save, not the person
   let acked = null; // version of the state the server has
   let known = null; // version of the state up to which it is known who changed it
+  let lastSeen = 0; // when the project was at `known`; an outage can make that long ago
   let person = false; // a person changed something since `acked`
   let sent = { seq: 0, version: null, time: 0 };
   let ackedBySeq = new Map();
@@ -116,18 +134,35 @@ export function start({ status, changed }) {
 
   const versionOf = (state) => `${state.revision} ${state.path} ${state.dirty} ${state.name}`;
 
-  async function inspect() {
+  // The state in the application's own names; null when every tab is closed.
+  async function appState() {
     const answer = await runAll(web.commands.inspect).catch((err) => {
       if (web.noDocument && err.message.includes(web.noDocument)) return null;
       throw err;
     });
-    if (!answer) {
+    return answer && Object.fromEntries(["path", "name", "revision", "dirty", "running", "inside", "tab"].filter((key) => web.state[key]).map((key) => [key, at(answer, web.state[key])]));
+  }
+
+  // `mayDiffer`: can the content be another one than last time?
+  async function inspect(mayDiffer = true) {
+    const state = await appState();
+    if (!state) {
       // The person closed the last tab.
       await runAll(web.commands.new);
       return inspect();
     }
-    const state = Object.fromEntries(["path", "name", "revision", "dirty", "running", "inside", "tab"].filter((key) => web.state[key]).map((key) => [key, at(answer, web.state[key])]));
+    if (web.contentRevision) state.revision = await contentRevision(quoted(state), mayDiffer);
     return inline() ? JSON.parse(toMachine(quoted(state))) : state;
+  }
+
+  // The application does not count its changes, so the content stands for the revision. A large project takes time to read:
+  // unless it `mayDiffer`, the last one counts as long as the `rest` of the state is the same.
+  async function contentRevision(rest, mayDiffer) {
+    if (mayDiffer || rest !== content?.rest) {
+      const doc = at(await runAll(web.commands.read), "data");
+      content = { rest, doc, revision: digest(doc) };
+    }
+    return content.revision;
   }
 
   // Empty when there is nothing to describe, e.g. no open sequence.
@@ -147,16 +182,25 @@ export function start({ status, changed }) {
   const toApp = (text) => [...aliases].reduce((t, [path, { alias }]) => t.replaceAll(quoted(path), quoted(alias)), text);
 
   async function documentText() {
+    // Just read by inspect().
+    if (web.contentRevision) return content.doc;
     if (inline()) return at(await runAll(web.commands.read), "data");
     const path = `/workmux/${SNAPSHOT}.${web.extension}`;
     await runAll(web.commands.saveCopy, { path });
     return toMachine(new TextDecoder().decode(await within(app.readFile(path), REQUEST_MS, "reading the project")));
   }
 
+  function see(version) {
+    known = version;
+    lastSeen = Date.now();
+  }
+
+  const isPersons = () => lastInput > lastSeen - PERSON_MS;
+
   function notePerson(state) {
     const version = versionOf(state);
-    if (version !== known && Date.now() - lastInput < PERSON_MS) person = true;
-    known = version;
+    if (version !== known && isPersons()) person = true;
+    see(version);
   }
 
   // What differs from the state the server has. A step between the two questions shows up again next time, because the
@@ -193,6 +237,7 @@ export function start({ status, changed }) {
       const loaded = await inspect();
       settle(loaded);
       lastLease = message.lease;
+      opened = loaded;
       send({ type: "loaded", lease: message.lease, state: loaded });
     } catch (err) {
       send({ type: "loaded", lease: message.lease, error: err.message });
@@ -213,21 +258,63 @@ export function start({ status, changed }) {
 
   // Takes the place of the tab in front. Tabs the person opened next to it stay.
   async function openInline({ doc: data, state: { path, name, dirty } }) {
-    // A page that has just started has none.
-    if (lastLease !== null) await runAll(web.commands.close);
-    if (!path) return runAll(dirty ? web.commands.openAsNew : web.commands.open, { data, name });
+    if (namesItself()) {
+      // A page that has just started shows an empty one.
+      const front = await appState();
+      if (front) await closeFront(front);
+    } else if (lastLease !== null) await runAll(web.commands.close); // a page that has just started has none
+    if (!path) return runAll(dirty ? web.commands.openAsNew : web.commands.open, { data, name, file: `${name}.${web.extension}` });
+    if (namesItself()) return openNamed(path, data);
     await runAll(web.commands.open, { data, name: baseName(aliasOf(path)) });
     await saveAs(path);
   }
 
+  // Does the application give the project a name by itself when it saves it, the one it was opened with? The page then
+  // knows which path on the machine that name stands for, and keeps the names in the tabs apart.
+  const namesItself = () => !quoted(web.commands.saveAs).includes('"{path}"');
+
+  async function closeFront({ path: alias }) {
+    await runAll(web.commands.close);
+    taken.delete(alias);
+  }
+
+  async function openNamed(path, data) {
+    const name = baseName(path).replace(/(.)\.[^.]*$/, "$1");
+    let file = `${name}.${web.extension}`;
+    for (let n = 2; taken.has(file); n++) file = `${name} (${n}).${web.extension}`;
+    await runAll(web.commands.open, { data, file });
+    await saveUnnamed(path);
+  }
+
+  async function saveUnnamed(path) {
+    let front = await appState();
+    const isNew = !front.path;
+    if (isNew || front.dirty) {
+      ours.push(front.path ?? `${front.name}.${web.extension}`);
+      await runAll(web.commands.saveAs);
+      for (const end = Date.now() + REQUEST_MS; !(front = await appState()).path; await delay(CHECK_MS)) if (Date.now() > end) throw new Error("the application did not save the project");
+    }
+    if (isNew && taken.has(front.path)) {
+      // The document in another tab has this name.
+      const { data } = await runAll(web.commands.read);
+      await runAll(web.commands.close);
+      return openNamed(path, data);
+    }
+    for (const [known, { alias }] of aliases) if (alias === front.path) aliases.delete(known);
+    aliases.set(path, { alias: front.path });
+    taken.add(front.path);
+  }
+
   // The application can read a file of another kind, but only write its own: it knows this one under a name of its own.
   function aliasOf(path) {
+    if (namesItself()) return aliases.get(path)?.alias ?? path;
     if (!inline() || path.endsWith(`.${web.extension}`)) return path;
     for (const known of [path, baseName(path)]) aliases.set(known, { alias: `${known}.${web.extension}` });
     return aliases.get(path).alias;
   }
 
   function saveAs(path) {
+    if (namesItself()) return saveUnnamed(path);
     const alias = aliasOf(path);
     if (inline()) ours.push(baseName(alias));
     return runAll(web.commands.saveAs, { path: alias });
@@ -235,7 +322,8 @@ export function start({ status, changed }) {
 
   // The server and the page have the same state from now on.
   function settle(state) {
-    acked = known = versionOf(state);
+    acked = versionOf(state);
+    see(acked);
     person = false;
     changed();
   }
@@ -251,7 +339,7 @@ export function start({ status, changed }) {
   }
 
   async function request({ id, method, params }) {
-    if (Date.now() - lastInput < PERSON_MS) notePerson(await inspect());
+    if (isPersons()) notePerson(await inspect());
     let answer;
     try {
       answer = { ok: true, result: JSON.parse(toMachine(quoted((await within(app.request(method, params), REQUEST_MS, method)) ?? null))) };
@@ -259,7 +347,7 @@ export function start({ status, changed }) {
       if (err.late) throw err;
       answer = { ok: false, error: err.message };
     }
-    known = versionOf(await inspect());
+    see(versionOf(await inspect(!web.commands.inspect.some((step) => step.method === method))));
     send({ type: "answer", id, ...answer });
   }
 
@@ -281,14 +369,14 @@ export function start({ status, changed }) {
     if (!app || document.hidden || lease !== null || ws?.readyState !== WebSocket.OPEN) return;
     if (lastLease === null) return send({ type: "hello", lease: null });
     const now = await change();
-    send({ type: "hello", lease: lastLease, clean: now.doc === null, ...now });
+    send({ type: "hello", lease: lastLease, clean: now.doc === null, opened, ...now });
   }
 
   // Tells the server what the person changed.
   async function check() {
     if (lease === null || loading) return;
     lastCheck = Date.now();
-    const state = await inspect();
+    const state = await inspect(lastCheck - lastInput < PERSON_MS + IDLE_CHECK_MS);
     notePerson(state);
     const version = versionOf(state);
     if (version === acked || (version === sent.version && Date.now() - sent.time < RESEND_MS)) return;
@@ -328,6 +416,7 @@ export function start({ status, changed }) {
     frame.title = status().name || "Application";
     frame.allow = "fullscreen; clipboard-read; clipboard-write; autoplay";
     window.workmuxNarrow = $("app").clientWidth < NARROW;
+    window.workmuxOpens = web.openAccept ? { accept: web.openAccept, projects: web.projects } : null;
     frame.src = "app/index.html?host=parent";
     $("app").prepend(frame);
     layout();
@@ -350,6 +439,8 @@ export function start({ status, changed }) {
     app = null;
     lease = lastLease = newest = acked = known = null;
     aliases = new Map();
+    taken = new Set();
+    content = null;
     ackedBySeq = new Map();
     person = holding = loading = false;
     send({ type: "away" });

@@ -248,7 +248,13 @@ export class Desktop {
   }
 
   closeFileDialogs() {
-    for (const pid of this.fileDialogs()) process.kill(Number(pid), "SIGTERM");
+    for (const pid of this.fileDialogs()) {
+      try {
+        process.kill(Number(pid), "SIGTERM");
+      } catch {
+        // ended meanwhile
+      }
+    }
   }
 
   /** Everything the application plays, as s16le 48 kHz stereo on stdout; the caller kills it. */

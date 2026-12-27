@@ -1,7 +1,12 @@
 // The page of the version in the browser without a browser: gui/web/browser.js with the fake engine in place of the
 // application. `faults` make it disappear at a chosen moment of the agent's work.
 
+import { createHash } from "node:crypto";
+import path from "node:path";
+
 import { Engine } from "./fake-engine.mjs";
+import { InlineEngine, decode, encode } from "./fake-inline-engine.mjs";
+import { NamedEngine } from "./fake-named-engine.mjs";
 import { EDITOR, socket, waitFor } from "./plugin.mjs";
 
 const versionOf = (state) => `${state.revision} ${state.path} ${state.dirty}`;
@@ -193,5 +198,54 @@ export class FakePage {
     head.writeUInt32BE(id);
     if (bytes.length) this.ws.send(Buffer.concat([head, bytes]));
     return waitFor(() => this.uploaded.get(id), "the upload");
+  }
+}
+
+/** The page of an application whose documents are tabs and move as bytes. */
+export class InlinePage extends FakePage {
+  constructor(plugin, headers = EDITOR, engine = new InlineEngine(true)) {
+    super(plugin, headers, Object.assign(engine, { inPage: true }));
+  }
+
+  document() {
+    return encode(this.engine.tab.items).toString("base64");
+  }
+
+  async state() {
+    const { path: docPath, title, dirty, space, inside } = await this.engine.run("inspect");
+    const { running, documents } = (await this.engine.run("ui")).session;
+    const { index: tab, revision } = documents.find((document) => document.active);
+    return { state: { path: docPath, name: title, revision, dirty, running, tab, inside }, context: { space } };
+  }
+
+  open({ doc, state: { path: docPath, name, dirty }, context }) {
+    this.engine.running = null;
+    this.engine.tabs.splice(this.engine.shown, 1);
+    this.engine.add({ items: decode(Buffer.from(doc, "base64")), path: docPath, title: name, dirty });
+    this.restore(context);
+  }
+
+  restore({ space }) {
+    this.engine.tab.space = space ?? "Model";
+  }
+
+  adopt(docPath) {
+    Object.assign(this.engine.tab, { path: docPath, title: path.basename(docPath), dirty: false });
+  }
+
+  get items() {
+    return this.engine.tab.items;
+  }
+}
+
+/** … that does not count its changes: the content stands for the revision. */
+export class NamedPage extends InlinePage {
+  constructor(plugin, headers) {
+    super(plugin, headers, new NamedEngine(true));
+  }
+
+  async state() {
+    const { path: docPath, title, dirty, space } = await this.engine.run("inspect");
+    return { state: { path: docPath, name: title, revision: createHash("md5").update(this.document()).digest("hex"), dirty }, context: { space } };
   }
 }

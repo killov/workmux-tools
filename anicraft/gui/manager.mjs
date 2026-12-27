@@ -36,6 +36,7 @@ const COPY_EVERY_MS = 10_000; // … and at least this often while they do not
 const SWITCH_IDLE_MS = 10_000; // the window's session must be quiet this long before the window moves to another one
 const PERSON_STEP_MS = 2_000; // what a person starts with a click, such as opening a project, shows up within this long
 const LOOK_EVERY_MS = 30_000; // with gui.agent a look at the person's changes shows in the window, so it comes less often
+const DIALOG_CHECK_MS = 500;
 const PERSON_ACTIVE_MS = 5 * 60_000; // after the last input the window stays with its session this long
 
 const delay = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -286,11 +287,39 @@ export function createWindow({ gui: settings, name, cli, workDir, idleMs, env, h
   // typed without its parameters does so without a word. The dialog is cancelled and the agent gets this answer; null = the
   // command opened none.
   async function cancelledDialog(backend, params, result, dialogOpen = () => appDialog(backend), closeOthers = () => {}) {
-    const mayHave = gui.dialogResult ? result.content?.some((c) => c.text?.includes(`"${gui.dialogResult}"`)) : commands.isTyped(params);
+    const mayHave = gui.dialogResult ? result.content?.some((c) => c.text?.includes(`"${gui.dialogResult}"`)) : Boolean(gui.calls.ui) && (!gui.typed || commands.isTyped(params));
     if (!mayHave || !(await dialogOpen())) return null;
     closeOthers();
     await ask(backend, "dismiss");
-    return textResult(`${name} opened a dialog in the window instead of running the command; it was cancelled. Pass every parameter the command needs, and save the project first when the command closes it. Answer of the command: ${result.content.map((c) => c.text ?? "").join(" ").slice(0, 2_000)}`);
+    return cancelledResult(result);
+  }
+
+  const cancelledResult = (result) =>
+    textResult(`${name} opened a dialog in the window instead of running the command; it was cancelled. Pass every parameter the command needs, and save the project first when the command closes it. Answer of the command: ${result.content.map((c) => c.text ?? "").join(" ").slice(0, 2_000)}`);
+
+  // Runs `send`, a call the application cannot answer while a file dialog is open (`gui.blockingDialogs`): one that opens
+  // during it is closed. The answer is then that of a cancelled dialog.
+  async function withoutFileDialog(w, send) {
+    if (!gui.blockingDialogs) return send();
+    let closed = false;
+    const watch = setInterval(() => {
+      if (!w.desktop.fileDialogs().length) return;
+      closed = true;
+      w.desktop.closeFileDialogs();
+    }, DIALOG_CHECK_MS);
+    try {
+      const result = await send();
+      return closed ? cancelledResult(result) : result;
+    } finally {
+      clearInterval(watch);
+    }
+  }
+
+  // The project of the window, which is about to end. A file dialog left open would keep the application from answering.
+  async function captureLast(w) {
+    if (gui.blockingDialogs) w.desktop.closeFileDialogs();
+    await w.backend.sync?.({ names: true });
+    return capture(w.backend, true);
   }
 
   // Why this call must not reach the window now; null = it may.
@@ -316,21 +345,23 @@ export function createWindow({ gui: settings, name, cli, workDir, idleMs, env, h
   }
 
   // Does this call run nothing but `gui.exports`?
-  function onlyExports(args) {
-    const steps = Array.isArray(args?.steps) ? args.steps : [args];
-    return Boolean(gui.exports) && steps.length > 0 && steps.every((step) => gui.exports.includes(commands.stepName(step)));
+  function onlyExports({ name: tool, arguments: args }) {
+    const steps = commands.steps(args);
+    return Boolean(gui.exports) && steps.length > 0 && steps.every((step) => [tool, commands.stepName(step)].some((id) => gui.exports.includes(id)));
   }
 
   // Runs an export on a copy of the project in a headless engine of its own: the window answers no call for longer than
   // about a minute, and the person would wait with it.
   async function exportCopy(w, request, schema, options) {
     let doc = null;
+    let opened = null;
     let backend = null;
     try {
       try {
         doc = await capture(w.backend, true);
         backend = await host.startBackend();
-        await openIn(backend, doc);
+        opened = { ...doc };
+        await openIn(backend, opened);
       } catch (err) {
         log(`cannot copy the project for an export: ${err.message}`);
         return textResult(`The project in the ${name} window could not be copied for the export (${err.message}). Nothing was exported. Repeat the call.`);
@@ -341,6 +372,8 @@ export function createWindow({ gui: settings, name, cli, workDir, idleMs, env, h
       });
     } finally {
       if (backend) await retire(backend);
+      // The project itself did not move, so a file it got for that goes away again.
+      if (opened && opened.path !== doc.path) fs.rmSync(opened.path, { force: true });
       discard(doc);
     }
   }
@@ -377,9 +410,9 @@ export function createWindow({ gui: settings, name, cli, workDir, idleMs, env, h
         return `The ${name} window does not answer (${err.message}). Nothing was done. Try again later, or ask the person to close the window.`;
       });
       if (refused) return textResult(refused);
-      if (onlyExports(request.params?.arguments)) return await exportCopy(w, request, schema, options);
+      if (onlyExports(request.params)) return await exportCopy(w, request, schema, options);
       running.sent = true;
-      const result = await client.request(request, schema, options);
+      const result = await withoutFileDialog(w, () => client.request(request, schema, options));
       const cancelled = await cancelledDialog(w.backend, request.params, result, () => openDialog(w), () => w.desktop.closeFileDialogs());
       if (cancelled) return cancelled;
       const after = await inspect(w.backend).catch(() => null);
@@ -684,7 +717,7 @@ export function createWindow({ gui: settings, name, cli, workDir, idleMs, env, h
       if (w.browser) orphan = (await leaveBrowser(w))?.machine ?? null;
       else {
         w.closing = true;
-        const doc = await capture(w.backend, true);
+        const doc = await captureLast(w);
         await leaveWith(w, doc, { keep: true });
       }
     } catch (err) {
@@ -741,8 +774,7 @@ export function createWindow({ gui: settings, name, cli, workDir, idleMs, env, h
       let doc = null;
       for (let tries = 3; !doc; tries--) {
         try {
-          await w.backend.sync?.({ names: true });
-          doc = await capture(w.backend, true);
+          doc = await captureLast(w);
         } catch (err) {
           log(`cannot take the project from the window: ${err.message}`);
           if (w.dead || tries === 1) return lost(w, "the window does not answer");
@@ -953,8 +985,7 @@ export function createWindow({ gui: settings, name, cli, workDir, idleMs, env, h
     setStatus("opening", "Switching to the project the agent works on now.");
     try {
       w.closing = true;
-      await w.backend.sync?.({ names: true });
-      await leaveWith(w, await capture(w.backend, true));
+      await leaveWith(w, await captureLast(w));
     } catch (err) {
       return lost(w, `the window does not answer: ${err.message}`);
     } finally {

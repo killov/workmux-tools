@@ -132,6 +132,65 @@ export const INLINE = {
   },
 };
 
+// An application with tabs that nothing switches between, without a token and a count of its changes, whose page names a
+// project by itself (fake-named-engine.mjs).
+export const NAMED = {
+  port: 8081,
+  command: "fakecraft",
+  args: ["--control", "{port}", "--named"],
+  bridge: { args: ["--bridge", "127.0.0.1:{port}", "--named"], token: false },
+  extension: "fake",
+  crashCopies: { dir: "autosave", name: "^(\\d+)\\.fake$", title: "title" },
+  calls: {
+    inspect: tool("inspect"),
+    saveCopy: execute("save_copy", { path: "{path}" }),
+    open: tool("open", { path: "{path}" }),
+    openAsNew: execute("open_bytes", { file: "{file}", data: "{data}" }),
+    markDirty: execute("setup"),
+    new: execute("new"),
+    close: execute("close"),
+    ui: tool("ui"),
+    dismiss: [{ method: "ui.key", params: { key: "escape" } }],
+  },
+  state: { path: "path", name: "title", dirty: "dirty" },
+  sameDocument: ["path", "name"],
+  noDocument: "no document open",
+  contentRevision: true,
+  copyInWork: true,
+  trustDirty: true,
+  untouchedRevision: 0,
+  context: { keys: { space: "space" }, restore: [execute("set_space", { space: "{space}" })] },
+  dialogs: ["dialog"],
+  blockingDialogs: true,
+  openCommands: ["open", "open_bytes", "new"],
+  exports: ["export"],
+  discardCommands: ["close"],
+  web: {
+    sha256: "0".repeat(64),
+    api: "fakecraft",
+    commands: {
+      inspect: [{ id: "inspect" }],
+      read: [{ id: "read" }],
+      new: [{ id: "new" }],
+      close: [{ id: "close" }],
+      open: [{ id: "open_bytes", params: { file: "{file}", data: "{data}" } }],
+      saveAs: [{ id: "save_as" }],
+      openAsNew: [{ id: "open_bytes", params: { file: "{file}", data: "{data}" } }],
+      markDirty: [{ id: "setup" }],
+    },
+    context: { restore: [{ id: "set_space", params: { space: "{space}" } }] },
+    files: { fake: {}, own: { backup: "own.bak", convert: ["convert", "{from}", "{to}"] } },
+    openAccept: ".fake,.own",
+    run: tool("execute", { command: "{id}", params: "{params}" }),
+    export: { steps: [{ id: "export", params: { path: "{path}" } }], extension: "out" },
+    direct: [],
+    outputs: ["export"],
+    machine: ["open", "open_bytes", "new", "close", "save", "date"],
+    undo: ["undo"],
+    discardCommands: [],
+  },
+};
+
 // An application that takes calls only through its own agent (fake-agent-engine.mjs).
 export const AGENT = {
   port: 8081,
@@ -141,7 +200,7 @@ export const AGENT = {
 };
 
 // The arguments that give the fake CLI the engine of another application than GUI's.
-const ENGINE_ARGS = new Map([[TABS, ["--tabs"]], [INLINE, ["--inline"]], [AGENT, ["--agent"]]]);
+const ENGINE_ARGS = new Map([[TABS, ["--tabs"]], [INLINE, ["--inline"]], [NAMED, ["--named"]], [AGENT, ["--agent"]]]);
 
 // The version in the browser, for plugins started with `web: WEB`.
 export const WEB = {
