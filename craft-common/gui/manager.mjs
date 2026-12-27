@@ -27,7 +27,7 @@ import { ErrorCode, McpError } from "@modelcontextprotocol/sdk/types.js";
 import { createCommands } from "./commands.mjs";
 import { CLOSE_PATH, HUMAN_CHANGED, OPEN_PATH, STATE_PATH, loadContract } from "./contract.mjs";
 import { Desktop } from "./desktop.mjs";
-import { QUERY_TIMEOUT_MS, at, createDocuments, personChanged, replaced, resultJson, takeChange } from "./documents.mjs";
+import { QUERY_TIMEOUT_MS, at, createDocuments, fill, itemsById, newResults, personChanged, replaced, resultJson, takeChange } from "./documents.mjs";
 import { createFiles } from "./files.mjs";
 
 const COPY_AFTER_MS = 2_000; // copy of the document once the person or the agent pauses …
@@ -51,7 +51,7 @@ export function createWindow({ gui: settings, name, cli, workDir, idleMs, env, h
   const contract = loadContract(env, { web: Boolean(gui.web) });
   const stateDir = env.CRAFT_GUI_DIR || path.join(os.homedir(), ".craft-window");
   const documents = createDocuments({ gui, stateDir, workDir, host, agent });
-  const { hasTabs, ask, callTool, inspect, capture, discard, isBlank, isKept, startWith, undoSwap, show, openIn, headlessWith, keptFile, keepInWork, keepTabs, keepOtherTabs, keepCrashCopies } = documents;
+  const { hasTabs, ask, callTool, openJobs, inspect, capture, discard, isBlank, isKept, startWith, undoSwap, show, openIn, headlessWith, keptFile, keepInWork, keepTabs, keepOtherTabs, keepCrashCopies } = documents;
   const commands = createCommands({ gui, ask: (backend, params) => callTool(backend, "the list of commands", params) });
   const files = createFiles({ workDir, log });
   const written = new Map(); // file -> digest of what the version in the browser wrote into it last
@@ -119,12 +119,12 @@ export function createWindow({ gui: settings, name, cli, workDir, idleMs, env, h
       if (!go()) return done(null);
       if (!link.active) {
         const release = closeGate(link);
-        if (!exports || !gui.calls.jobs) return done(release);
-        const jobs = await ask(link.backend, "jobs").catch((err) => {
+        if (!exports) return done(release);
+        const jobs = await openJobs(link.backend).catch((err) => {
           done(release)();
           throw err;
         });
-        if (!jobs.some((job) => !at(job, gui.jobFinished))) return done(release);
+        if (!jobs.length) return done(release);
         release();
       }
       if (!told) setStatus(status.state, "Waiting until the running call or export finishes.");
@@ -274,10 +274,10 @@ export function createWindow({ gui: settings, name, cli, workDir, idleMs, env, h
   // Does `test` pass for a text anywhere in these arguments (also in a batch)?
   const someText = (args, test) => Boolean(args) && typeof args === "object" && Object.values(args).some((v) => (typeof v === "string" ? test(v) : someText(v, test)));
 
-  // Does the call `params` name one of these commands, by default those that replace the open project without asking? A typed
+  // Is the call `params` one of these commands, by default those that replace the open project without asking, or does it name one? A typed
   // one asks in the window (cancelledDialog), and the same word can be input for another command. Where commands are typed,
   // a call has one step, and its other texts can be anything, such as a label "CLOSE".
-  const discards = (params, ids = gui.discardCommands) => (gui.typed ? ids.includes(commands.stepName(params.arguments)) : someText(params.arguments, (v) => ids.includes(v)) || commands.scriptWords(params).some((id) => ids.includes(id)));
+  const discards = (params, ids = gui.discardCommands) => (gui.typed ? ids.includes(commands.stepName(params.arguments)) : ids.includes(params.name) || someText(params.arguments, (v) => ids.includes(v)) || commands.scriptWords(params).some((id) => ids.includes(id)));
 
   const dialogText = (dialog) => `A person has a dialog open in the ${name} window (${dialog}). Nothing was done. Ask them to finish or cancel it, then repeat the call.`;
   const discardText = `The project in the ${name} window has unsaved work of a person, and this command would discard it. Nothing was done. Save the project first, then repeat the call.`;
@@ -359,15 +359,15 @@ export function createWindow({ gui: settings, name, cli, workDir, idleMs, env, h
     return null;
   }
 
-  // Does this call run nothing but `gui.exports`?
+  // Does this call run nothing but `gui.exports`? One that only starts (`wait: false`) is answered in time.
   function onlyExports({ name: tool, arguments: args }) {
     const steps = commands.steps(args);
-    return Boolean(gui.exports) && steps.length > 0 && steps.every((step) => [tool, commands.stepName(step)].some((id) => gui.exports.includes(id)));
+    return Boolean(gui.exports) && steps.length > 0 && steps.every((step) => step.params?.wait !== false && [tool, commands.stepName(step)].some((id) => gui.exports.includes(id)));
   }
 
   // Runs an export on a copy of the project in a headless engine of its own: the window answers no call for longer than
   // about a minute, and the person would wait with it.
-  async function exportCopy(w, request, schema, options) {
+  async function exportCopy(w, link, request, schema, options) {
     let doc = null;
     let opened = null;
     let backend = null;
@@ -381,16 +381,43 @@ export function createWindow({ gui: settings, name, cli, workDir, idleMs, env, h
         log(`cannot copy the project for an export: ${err.message}`);
         return textResult(`The project in the ${name} window could not be copied for the export (${err.message}). Nothing was exported. Repeat the call.`);
       }
-      return await backend.client.request(request, schema, options).catch((err) => {
+      const result = await backend.client.request(request, schema, options).catch((err) => {
         if (err.code !== ErrorCode.ConnectionClosed) throw err;
+        backend = null;
         return textResult(`The ${name} engine ended during this export; its files may be incomplete. The project in the window is as it was.`);
       });
+      if (gui.results && backend) await settleResults(w, link, doc, backend).catch((err) => log(`cannot mark the finished exports in the window: ${err.message}`));
+      return result;
     } finally {
       if (backend) await retire(backend);
       // The project itself did not move, so a file it got for that goes away again.
       if (opened && opened.path !== doc.path) fs.rmSync(opened.path, { force: true });
       discard(doc);
     }
+  }
+
+  // What the export left in its copy of the project, such as that an item of a render queue is done, is not in the window: the
+  // next export would repeat it. `gui.results.settle` tells the window; this is no change of a person. `before` is the project
+  // the copy was made of, the window may have another one by now.
+  async function settleResults(w, link, before, backend) {
+    const items = (doc) => itemsById(doc.file, gui.results);
+    const known = items(before);
+    if (!known.size) return;
+    const doc = await capture(backend, false);
+    const after = items(doc);
+    discard(doc);
+    const now = await capture(w.backend, true);
+    const results = replaced(before, now) ? new Map() : newResults(known, after, items(now), gui.results);
+    discard(now);
+    if (!results.size) return;
+    if (isNew(link, now)) {
+      w.personTouched = true;
+      changedByPerson(link, now);
+    }
+    // One the window refuses, such as an item a person removed just now, must not keep the others from it.
+    for (const id of results.keys()) await callTool(w.backend, "settle", fill(gui.results.settle, { id })).catch((err) => log(`cannot mark the finished export ${id} in the window: ${err.message}`));
+    know(link, await inspect(w.backend), true);
+    scheduleCopy(w);
   }
 
   // Commands and tools that open another project; a project the agent saves elsewhere has its path in the call.
@@ -425,7 +452,7 @@ export function createWindow({ gui: settings, name, cli, workDir, idleMs, env, h
         return `The ${name} window does not answer (${err.message}). Nothing was done. Try again later, or ask the person to close the window.`;
       });
       if (refused) return textResult(refused);
-      if (onlyExports(request.params)) return await exportCopy(w, request, schema, options);
+      if (onlyExports(request.params)) return await exportCopy(w, link, request, schema, options);
       running.sent = true;
       const result = await withoutFileDialog(w, () => client.request(request, schema, options));
       const cancelled = await cancelledDialog(w.backend, request.params, result, () => openDialog(w), () => w.desktop.closeFileDialogs());
@@ -559,7 +586,7 @@ export function createWindow({ gui: settings, name, cli, workDir, idleMs, env, h
     setStatus("opening");
     if (!web) {
       const { startWeb } = await import("./web.mjs");
-      web = await startWeb({ port: Number(env.CRAFT_GUI_PORT || gui.port), contract, name, log, window: api, appDir: gui.web && (env.CRAFT_WEB_DIR || "/usr/share/craft-web") });
+      web = await startWeb({ port: Number(env.CRAFT_GUI_PORT || gui.port), contract, name, log, window: api, appDir: gui.web && (env.CRAFT_WEB_DIR || "/usr/share/craft-web"), settings: gui.web?.settings });
     }
     fs.mkdirSync(stateDir, { recursive: true, mode: 0o700 });
     undoSwap();

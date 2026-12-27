@@ -6,10 +6,13 @@
 //     pictures inside its project takes them itself (`gui.web.openAccept`): then only projects to open go there.
 //   - The page around hears when the person does something.
 //   - The application gets no storage of its own: it would copy the media there and mix the projects of several windows.
+//   - An application that knows nothing of a page around it (`gui.web.standalone`) gets here what others bring themselves: the
+//     messages that it is ready and has written a file, and the calls that take media and projects.
 
 (() => {
   const PART = 4 * 1024 * 1024;
   const NARROW_RATIO = 2;
+  const START_CHECK_MS = 100;
   const tell = (message) => parent.postMessage(message, location.origin);
 
   Object.defineProperty(navigator, "storage", { value: {} });
@@ -18,6 +21,78 @@
   if (parent.workmuxNarrow) {
     Object.defineProperty(window, "devicePixelRatio", { value: Math.min(devicePixelRatio, NARROW_RATIO) });
     delete ResizeObserverEntry.prototype.devicePixelContentBoxSize;
+  }
+
+  if (parent.workmuxStandalone) embed(parent.workmuxStandalone);
+
+  // Its object `window[api]` has request(), execute(), addFile() and readFile(), and `window[api + "Load"]` tells when it runs.
+  function embed(api) {
+    // Without the first storage it takes this one.
+    Object.defineProperty(window, "indexedDB", { value: undefined });
+    // Files it writes are downloads.
+    const blobs = new Map();
+    const { createObjectURL, revokeObjectURL } = URL;
+    URL.createObjectURL = (blob) => {
+      const url = createObjectURL.call(URL, blob);
+      blobs.set(url, blob);
+      return url;
+    };
+    URL.revokeObjectURL = (url) => {
+      blobs.delete(url);
+      revokeObjectURL.call(URL, url);
+    };
+    const { click } = HTMLElement.prototype;
+    HTMLAnchorElement.prototype.click = function () {
+      const blob = this.download && blobs.get(this.href);
+      if (!blob) return click.call(this);
+      blob.arrayBuffer().then((bytes) => tell({ type: `${api}:save`, name: this.download, bytes: new Uint8Array(bytes) }));
+    };
+    const started = setInterval(() => {
+      if (!window[`${api}Load`]?.readyMs) return;
+      clearInterval(started);
+      window[api] = adapt(window[api]);
+      tell({ type: `${api}:ready` });
+    }, START_CHECK_MS);
+  }
+
+  function adapt(app) {
+    // It rejects with a text.
+    const failing = (call) => async (...args) => {
+      try {
+        return await call(...args);
+      } catch (err) {
+        throw err instanceof Error ? err : new Error(String(err));
+      }
+    };
+    // Its files are in one folder, and one with the name of another takes the place of that.
+    const names = new Set();
+    const freeName = (name) => {
+      const [, stem, ending] = name.match(/^(.+?)(\.[^.]*)?$/);
+      let free = name;
+      for (let n = 2; names.has(free); n++) free = `${stem} (${n})${ending ?? ""}`;
+      names.add(free);
+      return free;
+    };
+    return {
+      ...app,
+      request: failing(app.request),
+      execute: failing(app.execute),
+      importFiles: failing(async (files) => {
+        const paths = [];
+        for (const file of files) paths.push(await app.addFile(file, freeName(file.name)));
+        return { paths };
+      }),
+      openProject: failing(async (file) => {
+        // Adding a project opens it, but does not tell when that fails.
+        await app.execute("file.open", { path: await app.addFile(file) });
+        // It looks for media on a disk, where a browser has none, and finds those it was given only when told.
+        const { missing } = await app.execute("footage.missing", {});
+        if (!missing.length) return;
+        const steps = missing.map(({ item, path }) => ({ command: "footage.relink", params: { item, path } }));
+        await app.execute("engine.batch", { atomic: false, steps });
+        await app.execute("edit.purgeUndo", {});
+      }),
+    };
   }
 
   window.workmuxFile = (name, size, url) => {

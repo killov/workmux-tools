@@ -8,7 +8,100 @@
     "aarch64": "b00f252832557db9d217dd5fb7a664b52482483786a35ab7d6cbf68ac8c72e53"
   },
   "aptPackages": [],
-  "hideTools": ["^ui_", "^screenshot$", "^run_script$", "^script_ui$", "^list_commands$", "^execute_command$"],
+  "hideTools": ["^ui_", "^screenshot$", "^run_script$", "^script_ui$", "^list_commands$", "^execute_command$", "^control$"],
   "callTimeoutMs": 900000,
-  "nonFileArgs": { "get_property": ["path"], "set_property": ["path"], "add_keyframe": ["path"] }
+  "nonFileArgs": { "get_property": ["path"], "set_property": ["path"], "add_keyframe": ["path"] },
+  "gui": {
+    "port": 8081,
+    "command": "effectcraft",
+    "args": ["--control", "{port}"],
+    "bridge": { "args": ["--bridge", "{port}", "--automation-read-root", "{work}", "--automation-write-root", "{work}"], "token": false },
+    "extension": "ecproj",
+    "calls": {
+      "inspect": { "name": "get_project", "arguments": {} },
+      "saveCopy": { "name": "command_run", "arguments": { "id": "file.saveCopy", "params": { "path": "{path}" } } },
+      "open": { "name": "command_run", "arguments": { "id": "file.open", "params": { "path": "{path}" } } },
+      "new": { "name": "command_run", "arguments": { "id": "file.newProject", "params": {} } },
+      "markDirty": {
+        "name": "command_run",
+        "arguments": { "id": "engine.batch", "params": { "steps": [{ "command": "file.cycleBitDepth" }, { "command": "file.cycleBitDepth" }, { "command": "file.cycleBitDepth" }] } }
+      },
+      "jobs": { "name": "command_run", "arguments": { "id": "jobs.list", "params": {} } },
+      "ui": { "name": "ui_inspect", "arguments": {} },
+      "dismiss": [{ "method": "ui.key", "params": { "key": "Escape" } }]
+    },
+    "state": { "path": "path", "dirty": "dirty", "items": "items" },
+    "sameDocument": ["path", "items"],
+    "contentRevision": true,
+    "viewKeys": ["activeComp", "openComps", "compTimes"],
+    "copyInWork": true,
+    "trustDirty": true,
+    "untouchedRevision": 0,
+    "emptyState": { "items": [] },
+    "context": {
+      "keys": { "comp": "activeComp", "time": "time", "layers": "selectedLayers" },
+      "restore": [
+        { "name": "command_run", "arguments": { "id": "comp.open", "params": { "comp": "{comp}" } } },
+        { "name": "command_run", "arguments": { "id": "time.set", "params": { "time": "{time}" } } },
+        { "name": "command_run", "arguments": { "id": "layer.select", "params": { "layers": "{layers}" } } }
+      ]
+    },
+    "jobList": "running",
+    "dialogs": ["dialog"],
+    "openCommands": ["open_project", "file.open", "file.openRecent", "file.newProject", "file.openDemoProject", "templates.create"],
+    "discardCommands": ["open_project", "file.open", "file.openRecent", "file.newProject", "file.openDemoProject", "file.closeProject", "file.revert", "templates.create", "app.quit"],
+    "settings": { ".config/effectcraft/prefs.json": { "version": 6, "startup": { "showHomeOnLaunch": false, "offerCrashRecovery": false }, "autoSave": { "enabled": false } } },
+    "exports": ["renderQueue.render", "render.saveCurrentPreview"],
+    "results": {
+      "list": "render_queue",
+      "keys": ["status", "started", "render_time", "last_output"],
+      "settle": { "name": "command_run", "arguments": { "id": "renderQueue.setRender", "params": { "item": "{id}", "render": false } } }
+    },
+    "blockedHosts": ["api.github.com", "github.com"],
+    "minSize": { "width": 1000, "height": 600 },
+    "web": {
+      "sha256": "0c11cb4f720d71a0d71e172aac21c6ccbf172d304fd64b1b400b425ee82e4f02",
+      "api": "effectcraft",
+      "standalone": true,
+      "settings": { "effectcraft-config.json": { "startup": "empty" } },
+      "commands": {
+        "inspect": [{ "id": "project.summary" }],
+        "saveCopy": [{ "id": "file.saveCopy", "params": { "path": "{path}" } }],
+        "saveAs": [{ "id": "file.saveAs", "params": { "path": "{path}" } }],
+        "markDirty": [
+          {
+            "id": "engine.batch",
+            "params": { "steps": [{ "command": "file.cycleBitDepth" }, { "command": "file.cycleBitDepth" }, { "command": "file.cycleBitDepth" }] }
+          }
+        ]
+      },
+      "context": {
+        "restore": [
+          { "id": "comp.open", "params": { "comp": "{comp}" } },
+          { "id": "time.set", "params": { "time": "{time}" } },
+          { "id": "layer.select", "params": { "layers": "{layers}" } }
+        ]
+      },
+      "run": { "name": "command_run", "arguments": { "id": "{id}", "params": "{params}" } },
+      "export": { "steps": [{ "id": "render.saveCurrentPreview", "params": { "path": "{path}" } }], "extension": "mp4" },
+      "direct": ["jobs.*", "renderQueue.stop"],
+      "outputs": ["render_preview", "render_frame", "render.saveCurrentPreview", "renderQueue.render"],
+      "machine": [
+        "open_project", "save_project", "list_fonts", "file.*", "footage.*", "item.metadata", "mediaBrowser.*", "templates.*", "essential.exportTemplate",
+        "essential.importTemplate", "essential.templateInfo", "anim.savePreset", "anim.applyPreset", "anim.applyRecentPreset", "comp.saveFrame*", "comp.savePreset",
+        "comp.deletePreset", "comp.presets", "view.importGuides", "view.exportGuides", "prefs.*", "shortcuts.*", "library.*", "effect.plugins.*", "effect.helpers.*",
+        "script.*", "scriptui.*", "window.scriptPanel", "window.restoreScriptPanels", "app.quit", "storage.*", "cache.*", "journal.*", "help.*", "renderQueue.*", "render.*",
+        "text.fonts", "text.fontFeatures", "text.animatorFontAxes", "layer.create", "layer.centerAnchor", "layer.align", "layer.distribute", "comp.cropToLayerBounds",
+        "track.*", "warp.*", "roto.*", "face.*", "objectMatte.*", "contentFill.*", "layer.newContentAwareFill", "layer.sceneEditDetection", "keys.audioToKeyframes",
+        "keys.rpfCameraImport", "camera.analyze", "camera.cancel", "camera.solveStatus", "camera.points", "camera.selectPoints", "camera.create*",
+        "camera.setGroundPlane", "camera.deletePoints", "camera.exportBlender"
+      ],
+      "page": [
+        "get_property", "set_property", "add_keyframe", "prop.*", "keys.*", "paths.*", "effect.editDropdown", "edit.pasteReversedKeyframes", "project.move",
+        "project.newFolder"
+      ],
+      "undo": ["undo", "redo", "history", "edit.undo", "edit.redo", "edit.history.goto"],
+      "discardCommands": []
+    }
+  }
 }

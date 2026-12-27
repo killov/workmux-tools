@@ -26,6 +26,8 @@ const TYPES = {
   ".css": "text/css; charset=utf-8",
   ".wasm": "application/wasm",
   ".png": "image/png",
+  ".svg": "image/svg+xml",
+  ".json": "application/json",
 };
 const PAGE_CSP = "default-src 'self'; connect-src 'self' ws: wss:; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'";
 const MAX_MEDIA_PART = 8 * 1024 * 1024;
@@ -78,10 +80,11 @@ function requestUrl(req) {
   }
 }
 
-/** `appDir` holds the application for the browser, when the plugin has one. */
-export async function startWeb({ port, contract, name, log, window, appDir }) {
+/** `appDir` holds the application for the browser, when the plugin has one, `settings` JSON files for it (`gui.web.settings`). */
+export async function startWeb({ port, contract, name, log, window, appDir, settings = {} }) {
   const files = pageFiles();
   const app = appDir ? appFiles(appDir) : new Map();
+  const appSettings = new Map(Object.entries(settings).map(([file, value]) => [`/app/${file}`, JSON.stringify(value)]));
   let index = null;
   const wss = new WebSocketServer({ noServer: true, perMessageDeflate: false, maxPayload: 16 * 1024 * 1024 });
   // The projects a page sends; they compress well.
@@ -99,6 +102,7 @@ export async function startWeb({ port, contract, name, log, window, appDir }) {
     const url = requestUrl(req);
     if (!url) return refuse(400, "bad request");
     const { pathname } = url;
+    if (appSettings.has(pathname)) return res.writeHead(200, { "content-type": TYPES[".json"], "cache-control": "no-cache", "x-content-type-options": "nosniff" }).end(appSettings.get(pathname));
     if (app.has(pathname)) return sendApp(req, res, url);
     if (pathname.startsWith("/media/")) return sendMedia(res, url, refuse);
     const file = files.get(pathname);

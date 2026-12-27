@@ -8,7 +8,8 @@
 //   fakecraft-cli convert <from> <to>          a document in the format of the other extension
 // With --agent the app has no control port but an agent (fake-agent-engine.mjs), and the CLI the same engine.
 // With --tabs both have the engine of fake-tabs-engine.mjs, with --inline that of fake-inline-engine.mjs and the token in a file, with
-// --named that of fake-named-engine.mjs and no token, with --layout that of fake-layout-engine.mjs and none either. The CLI talks to the app like FilmCraft's: {id, token, method, params} -> {id, ok, result | error}, one line each.
+// --named that of fake-named-engine.mjs and no token, with --layout that of fake-layout-engine.mjs and none either, nor with
+// --standalone, that of fake-standalone-engine.mjs. The CLI talks to the app like FilmCraft's: {id, token, method, params} -> {id, ok, result | error}, one line each.
 
 import { spawn } from "node:child_process";
 import fs from "node:fs";
@@ -21,6 +22,7 @@ import { Engine } from "./fake-engine.mjs";
 import { InlineEngine, decode, encode } from "./fake-inline-engine.mjs";
 import { LayoutEngine } from "./fake-layout-engine.mjs";
 import { NamedEngine } from "./fake-named-engine.mjs";
+import { StandaloneEngine } from "./fake-standalone-engine.mjs";
 import { TabsEngine } from "./fake-tabs-engine.mjs";
 
 const me = path.basename(process.argv[1]);
@@ -32,10 +34,11 @@ function newEngine(inWindow) {
   const askFile = inWindow && (() => new Promise((resolve) => fileDialog().once("exit", resolve)));
   if (args.includes("--named")) return new NamedEngine(inWindow, askFile);
   if (args.includes("--layout")) return new LayoutEngine(inWindow, askFile);
+  if (args.includes("--standalone")) return new StandaloneEngine();
   if (args.includes("--agent")) return new AgentEngine();
   return args.includes("--tabs") ? new TabsEngine({ inWindow, root: option("--automation-write-root") }) : new Engine(inWindow);
 }
-const hasToken = !["--named", "--layout"].some((name) => args.includes(name));
+const hasToken = !["--named", "--layout", "--standalone"].some((name) => args.includes(name));
 const fileDialog = (params = ["60"]) => spawn(path.join(path.dirname(process.argv[1]), "zenity"), params, { stdio: "ignore" });
 const tokenFile = (port) => path.join(process.env.XDG_RUNTIME_DIR, `fakecraft-control-${port}.token`);
 
@@ -107,7 +110,7 @@ function app() {
     const session = JSON.parse(fs.readFileSync(path.join(HOME, "recovery", "workmux", "session.json"), "utf8"));
     engine.load(path.join(HOME, "recovery", "workmux", "snapshot.fake"), session.projectPath);
     engine.dirty = true;
-  } else if (!args.includes("--empty") && !["--tabs", "--inline", "--named", "--layout"].some((name) => args.includes(name))) engine.load(args.at(-1));
+  } else if (!args.includes("--empty") && !["--tabs", "--inline", "--named", "--layout", "--standalone"].some((name) => args.includes(name))) engine.load(args.at(-1));
 
   const lines = (socket, answer) => createInterface({ input: socket }).on("line", async (line) => socket.write(`${JSON.stringify(await answer(JSON.parse(line)))}\n`));
   net

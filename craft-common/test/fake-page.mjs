@@ -7,6 +7,7 @@ import path from "node:path";
 import { Engine } from "./fake-engine.mjs";
 import { InlineEngine, decode, encode } from "./fake-inline-engine.mjs";
 import { NamedEngine } from "./fake-named-engine.mjs";
+import { StandaloneEngine } from "./fake-standalone-engine.mjs";
 import { EDITOR, socket, waitFor } from "./plugin.mjs";
 
 const versionOf = (state) => `${state.revision} ${state.path} ${state.dirty}`;
@@ -247,5 +248,33 @@ export class NamedPage extends InlinePage {
   async state() {
     const { path: docPath, title, dirty, space } = await this.engine.run("inspect");
     return { state: { path: docPath, name: title, revision: createHash("md5").update(this.document()).digest("hex"), dirty }, context: { space } };
+  }
+}
+
+/** The page of an application with one project that has no name and does not count its changes. */
+export class StandalonePage extends FakePage {
+  constructor(plugin, headers = EDITOR) {
+    super(plugin, headers, Object.assign(new StandaloneEngine(), { inPage: true }));
+  }
+
+  async state() {
+    const { path: docPath, dirty, items, time } = await this.engine.run("inspect");
+    const { view, ...content } = this.engine.doc;
+    const revision = createHash("md5").update(JSON.stringify(content)).digest("hex");
+    return { state: { path: docPath, name: docPath ? path.parse(docPath).name : "Untitled", revision, dirty, items }, context: { time } };
+  }
+
+  open({ doc, state: { path: docPath, dirty }, context }) {
+    this.engine.open(JSON.parse(doc), docPath);
+    this.engine.dirty = dirty;
+    this.restore(context);
+  }
+
+  restore({ time }) {
+    this.engine.time = time ?? 0;
+  }
+
+  get items() {
+    return this.engine.doc.items;
   }
 }

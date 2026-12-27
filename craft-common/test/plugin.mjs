@@ -209,6 +209,61 @@ export const LAYOUT = {
   scripts: { script: "text" },
 };
 
+// An application with one project that has no name, whose page knows nothing of the window (fake-standalone-engine.mjs).
+export const STANDALONE = {
+  port: 8081,
+  command: "fakecraft",
+  args: ["--control", "{port}", "--standalone"],
+  bridge: { args: ["--bridge", "127.0.0.1:{port}", "--standalone"], token: false },
+  extension: "fake",
+  calls: {
+    inspect: tool("inspect"),
+    saveCopy: execute("save_copy", { path: "{path}" }),
+    open: tool("open", { path: "{path}" }),
+    new: execute("new"),
+    markDirty: execute("touch"),
+    jobs: tool("jobs"),
+    ui: tool("ui"),
+    dismiss: [{ method: "ui.key", params: { key: "escape" } }],
+  },
+  state: { path: "path", dirty: "dirty", items: "items" },
+  sameDocument: ["path", "items"],
+  contentRevision: true,
+  viewKeys: ["view"],
+  copyInWork: true,
+  trustDirty: true,
+  untouchedRevision: 0,
+  emptyState: { items: [] },
+  context: { keys: { time: "time" }, restore: [execute("set_time", { time: "{time}" })] },
+  jobList: "running",
+  dialogs: ["dialog"],
+  openCommands: ["open", "new"],
+  exports: ["render", "preview"],
+  results: { list: "queue", keys: ["status"], settle: execute("skip", { id: "{id}" }) },
+  discardCommands: ["open", "new"],
+  web: {
+    sha256: "0".repeat(64),
+    api: "fakecraft",
+    standalone: true,
+    settings: { "fakecraft-config.json": { startup: "empty" } },
+    commands: {
+      inspect: [{ id: "inspect" }],
+      saveCopy: [{ id: "save_copy", params: { path: "{path}" } }],
+      saveAs: [{ id: "save", params: { path: "{path}" } }],
+      markDirty: [{ id: "touch" }],
+    },
+    context: { restore: [{ id: "set_time", params: { time: "{time}" } }] },
+    run: tool("execute", { command: "{id}", params: "{params}" }),
+    export: { steps: [{ id: "preview", params: { path: "{path}" } }], extension: "out" },
+    direct: ["jobs", "stop"],
+    outputs: ["render", "preview"],
+    machine: ["open", "save", "new", "date"],
+    page: ["set_property"],
+    undo: ["undo"],
+    discardCommands: [],
+  },
+};
+
 // An application that takes calls only through its own agent (fake-agent-engine.mjs).
 export const AGENT = {
   port: 8081,
@@ -218,7 +273,7 @@ export const AGENT = {
 };
 
 // The arguments that give the fake CLI the engine of another application than GUI's.
-const ENGINE_ARGS = new Map([[TABS, ["--tabs"]], [INLINE, ["--inline"]], [NAMED, ["--named"]], [LAYOUT, ["--layout"]], [AGENT, ["--agent"]]]);
+const ENGINE_ARGS = new Map([[TABS, ["--tabs"]], [INLINE, ["--inline"]], [NAMED, ["--named"]], [LAYOUT, ["--layout"]], [STANDALONE, ["--standalone"]], [AGENT, ["--agent"]]]);
 
 // The version in the browser, for plugins started with `web: WEB`.
 export const WEB = {

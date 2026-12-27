@@ -28,8 +28,12 @@ export function createCommands({ gui, ask }) {
     return ids.get(plain) ?? ids.get(plain.replace(/^[-_.]+/, "")) ?? plain;
   }
 
+  const isSteps = (list) => Array.isArray(list) && list.every((step) => step && typeof step === "object");
+  // A command can be a batch as well, with `steps` in its parameters.
+  const nested = (step) => [step, ...(isSteps(step.params?.steps) ? step.params.steps.flatMap(nested) : [])];
+
   /** The commands of a call: a batch has them in `steps` or `commands`, any other call is one itself. */
-  const steps = (args = {}) => [args.steps, args.commands].find((list) => Array.isArray(list) && list.every((step) => step && typeof step === "object")) ?? [args];
+  const steps = (args = {}) => ([args.steps, args.commands].find(isSteps) ?? [args]).flatMap(nested);
 
   /** The id a step names. An application with a command line takes it in any case, but neither aliases nor prefixes. */
   function stepName(step) {

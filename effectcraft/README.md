@@ -58,7 +58,7 @@ must be absolute (`/work/...`): the engine refuses relative ones.
 - **tools/list, tools/call and resources are forwarded** to EffectCraft (its own tool list and server instructions,
   with a WorkMux note on top). Not listed: `ui_*` and `screenshot`, which drive the desktop app in bridge mode;
   `run_script` and `script_ui`, which the engine refuses with automation roots; `list_commands` and
-  `execute_command`, duplicates of `command_list` and `command_run`.
+  `execute_command`, duplicates of `command_list` and `command_run`; `control`, which the engine offers only next to the desktop app.
 - **Paths stay in `/work`.** Top-level `path`/`dir`-like arguments of every tool are resolved against `/work` and
   refused outside it (symlinks included); file paths inside `command_run` params and `command_batch` steps (also
   relative ones) and any other value that looks like a path (absolute, or going up with `..`) are checked too. The
@@ -69,17 +69,111 @@ must be absolute (`/work/...`): the engine refuses relative ones.
   renders); startup to `CRAFT_START_TIMEOUT_MS` (default 30 s).
 - `GET /healthz` returns 200; SIGTERM closes all sessions and exits within a few seconds.
 
-Rendering and encoding run on the CPU, so no GPU is needed; give the plugin more CPUs for faster renders. The
+Rendering and encoding on the machine run on the CPU, so no GPU is needed; give the plugin more CPUs for faster renders. The
 preloaded `meminfo.c` shim caps `MemTotal` in `/proc/meminfo` by the container's memory limit
 ([details](../craft-common/README.md#working-memory-in-a-container)).
+
+## The window
+
+People can open EffectCraft from WorkMux while the bot works. Both work on the same project: the person sees the bot's
+steps live, the bot is told when the person changed something, and after closing the bot continues without a window. The
+window has two versions, switched at its top at any time; the project moves along, the undo history does not. How it
+works is in [`craft-common/`](../craft-common/README.md#the-window).
+
+| | In the browser (default) | Cloud |
+| --- | --- | --- |
+| Runs | EffectCraft's web version, on the person's device (WebGPU, or WebGL2) | the desktop app on the machine, streamed as a picture |
+| Desktop app and X server on the machine | not running | running while the window is open |
+| Bot's tools | the same; its edits run in the open page, previews, renders, trackers and commands for files, fonts and settings on the machine | the same; renders run on a copy next to the desktop app, everything else in it |
+| Page closed, phone asleep, connection lost | the bot goes on on the machine, every step of a batch happens once; the page loads the current state on return | the bot goes on in the desktop app |
+| Person's changes | written into the project's file within about a second; without a file into a draft `/work/<name>-window-<time>.ecproj` | saved by the person in the app |
+| Files from the person's device | "Add files", File > Import or drag and drop: they go to `/work` first, projects open, everything else is imported | upload in WorkMux |
+| Export | "Export" at the top renders the composition in front on the machine into a new `/work/<name>.mp4` | the app's render queue |
+
+Somebody whose role only allows watching sees everything and changes nothing: in the browser version nothing their page
+sends is taken, in the Cloud version their input is dropped on the server.
+
+### Bot and person at once
+
+- **A step on the machine** (`open_project`, `save_project`, `file.*`, `renderQueue.*`, trackers, Roto Brush, presets, fonts, every
+  command that names a file, and a batch that contains one of them) changes the project there and the page loads the
+  result: the person loses the undo history. The composition, the playhead and the selected layers stay.
+- **Rendering does not hold the person back**; the file has the project as it was at the start. An item that is done is
+  not rendered again: in the browser version it is "Done" in the queue, in the Cloud version "Unqueued", because a copy
+  rendered it. An item the person changes during its render, or whose project they replace by another one, stays as it is there.
+  `renderQueue.stop` ends a render started with `"wait": false`. In the Cloud version `renderQueue.render` with `"wait": false` runs in the app instead, which gets slower meanwhile.
+- **Undo** by the bot reaches the steps of the side that made the last change: the page, or the machine.
+- Moving the playhead or selecting something is not told to the bot.
+- An open dialog of the person refuses the bot's calls until it is closed. A dialog that a call of the bot opens
+  (`app.settings`) is cancelled and the bot is told. Scripts and plug-ins stay forbidden with the window open.
+- **A project without a file** cannot move: EffectCraft has no way to open one as new. On opening the Cloud version, on
+  switching and on closing it is saved as `/work/Untitled-window-<time>.ecproj` and the bot is told. An empty project needs no file.
+
+### Limits of the version in the browser
+
+- **Fonts.** The web version has only the three font families built into EffectCraft. Text in a font of the machine is shown with a
+  substitute; the file keeps the font, and previews, "Export" and the Cloud version show it.
+- **Size.** EffectCraft does not count its changes, so the whole project is read with every call and after every pause of
+  the person. With ordinary ones nobody notices; with 500 text layers (a file of 15 MB) a call of the bot takes 2 to 9 s in
+  software rendering, and a page that is busy for longer than 6 s leaves the call to the machine and loads the result.
+- **Media** are loaded into the page whole; above 192 MB the page suggests the Cloud version. Every frame of an image
+  sequence is a file of its own, so a long one opens slowly. A proxy shows as missing in the page, the source is there.
+- A file added from the device whose name another one in the project has gets a number in the Project panel (`logo (2).png`).
+- **The person's own render in the page's Render Queue** cannot write MP4: the item ends as "Failed" and only its log appears in
+  `/work`. "Export" at the top, or the bot, renders on the machine.
+- Scripts, plug-ins and models that need the machine are not in the web version. The clipboard inside the app is not shared between
+  the page and the machine.
+- After "Save As" with a name that exists in `/work` the project continues in a new file with a number.
+- A page closed without warning (a crash, a killed browser) loses up to about a second of the person's last changes.
+- One page works at a time, others watch and can take control. Changes made while disconnected are taken over when the
+  project did not change meanwhile; otherwise they are kept in a `-window-` file and both sides are told.
+- A browser with neither WebGPU nor WebGL2 gets a message and the button "Use the Cloud version".
+
+On a phone (tried at 390×844 with touch in Chromium's emulation):
+
+- EffectCraft has no layout for narrow screens. Both versions lay it out 1000 px wide and scale it down: everything is
+  there and a tap selects a layer, but the buttons are small. In the browser version "Zoom" enlarges the page; while it is on, a
+  finger moves the picture instead of working in the app.
+- **Not verified:** a real phone with its keyboard, iOS Safari and a phone that was locked for long.
+
+### Good to know
+
+- Opening, closing and switching keeps the project, its path and unsaved changes, and does not write its file.
+- A call in the Cloud version ends after a minute with "timeout" while the app goes on, except for renders. Start other
+  long ones with `"wait": false` and follow them with `jobs.list`. When such a job changes the project at its end, the bot is told that a
+  person changed it.
+- When the app crashes, the bot continues with a copy at most about 10 s old.
+- Into a folder created by an upload the app cannot write; save directly in `/work`.
+- WorkMux marks the files a person changed in the window. In the Cloud version a project the person saves while a
+  tool call of the bot runs is not marked.
+- EffectCraft in the window cannot reach `api.github.com` and `github.com`, so it neither offers nor installs updates.
+- In the Cloud version clipboard and sound also need the browser's permission.
+
+Measured on 2026-12-27 on amd64 in the built image with limits of 4 GB and 4 cores, no GPU, one viewer at 1400×850, a
+project with a 3 s clip, two pictures and text:
+
+| | Version 1.0.2 | Window closed | In the browser | Cloud |
+| --- | --- | --- | --- | --- |
+| Files in the image | 361 MB | 1327 MB | | |
+| Memory of the container | | 82 MB | 93–102 MB | 425 MB |
+| Memory during a render, 1280×720 | | | | 609 MB, up to 811 MB |
+| Memory during a render, 1920×1080 | | | | up to 1114 MB |
+| CPU, idle | | | under 0.01 cores | 0.02 cores |
+| Page ready | | | 1 s with the start of the app in software rendering | 4 s to switch |
+
+- The image grew by the desktop app (110 MB), the web version (24 MB, compressed), Mesa with LLVM for software Vulkan and
+  the libraries of `zenity`, which shows the file dialogs.
+- The limits in the manifest stay at 4 GB and 4 cores.
+- **Not verified:** arm64 (the checksums exist, nothing was run) and a GPU.
 
 ## Version
 
 EffectCraft **0.25.1**, pinned in `craft.json` with the SHA-256 of the release `.deb` (amd64 and arm64); the
-generated `Dockerfile` carries them as `ARG` defaults. Only `effectcraft-cli` and its licence files are extracted
-from the package; the desktop app and its X11/Wayland/GPU libraries are not installed. To update, change `version`
-and both checksums in `craft.json` from the release's `SHA256SUMS.txt` (no `-rc` releases) and run
-`node craft-common/sync.mjs`.
+generated `Dockerfile` carries them as `ARG` defaults. The image has `effectcraft-cli`, the desktop app and its licence files from the
+package, and the web version (`gui.web.sha256`) from the same release. To update, change `version`
+and the three checksums in `craft.json` from the release's `SHA256SUMS.txt` (no `-rc` releases), run
+`node craft-common/sync.mjs` and check the assumptions about the version in `gui`: the commands in `machine`, the keys of
+`prefs.json` and `adapt()` in `craft-common/gui/web/frame.js`.
 
 ## Environment
 
@@ -92,6 +186,8 @@ and both checksums in `craft.json` from the release's `SHA256SUMS.txt` (no `-rc`
 | `CRAFT_START_TIMEOUT_MS` | `30000` | start of an EffectCraft process |
 | `SESSION_IDLE_MINUTES` | `30` | close an MCP session after this much inactivity (the manifest's `idleMinutes`) |
 | `MAX_SESSIONS` | `4` | EffectCraft processes at once; the least recently used is closed beyond it (logged; its client gets a 404 that says so) |
+| `CRAFT_GUI_PORT` | `8081` | HTTP port of the window (`gui.port` in `craft.json`) |
+| `WORKMUX_UI_TOKEN` | — | secret that WorkMux sends with every request of the window; without it the window stays closed ([contract](../craft-common/README.md#the-contract-with-workmux)) |
 | `EFFECTCRAFT_*` | — | passed to `effectcraft-cli` |
 
 ## Run locally

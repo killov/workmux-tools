@@ -412,7 +412,7 @@ test("sync checks the keys of such an application", () => {
     assert.match(problems({ ...NAMED, copyInWork: 1 }), /gui\.copyInWork/);
     assert.match(problems({ ...NAMED, blockingDialogs: "yes" }), /gui\.blockingDialogs/);
     assert.match(problems({ ...NAMED, crashCopies: { ...NAMED.crashCopies, title: 1 } }), /gui\.crashCopies/);
-    assert.match(problems({ ...NAMED, calls: { ...NAMED.calls, close: undefined } }), /gui\.calls/);
+    assert.match(problems({ ...NAMED, calls: { ...NAMED.calls, new: undefined } }), /gui\.calls/);
     assert.match(problems({ ...NAMED, web: { ...NAMED.web, openAccept: "" } }), /gui\.web\.openAccept/);
   } finally {
     fs.rmSync(root, { recursive: true, force: true });

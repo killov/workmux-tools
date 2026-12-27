@@ -26,14 +26,14 @@ import { promisify } from "node:util";
 import { CallToolResultSchema, ErrorCode, McpError } from "@modelcontextprotocol/sdk/types.js";
 
 import { startControl } from "./control.mjs";
-import { at, fill, personChanged, replaced, sameBytes } from "./documents.mjs";
+import { at, fill, itemsById, newResults, personChanged, replaced, sameBytes, without } from "./documents.mjs";
 import { freeFile } from "./files.mjs";
 
 const ALIVE_MS = 6_000; // the page reports every 2 s from a frame it draws; silent for longer = asleep or cut off
 const REQUEST_MS = 25_000; // the application's own limit is 30 s, the CLI repeats a request after 90 s
 const LOAD_WAIT_MS = 5_000; // a call waits this long for a page that is just loading the project
 const JOB_POLL_MS = 1_000;
-const EXPORT_MS = 5 * 60_000; // of an export for the person that is one call
+const EXPORT_MS = 15 * 60_000; // of an export for the person that is one call
 const CONVERT_MS = 60_000;
 const MAX_LEASES = 100;
 const MAX_NAME = 200;
@@ -67,7 +67,7 @@ const listed = (list, name) => list.some((entry) => (entry.endsWith("*") ? name?
 export async function startBrowser({ gui, name, cli, cliEnv, workDir, stateDir, host, documents, commands, files, written, ui, machine: engine, draft: earlierDraft, personUnsaved, session, onInput }) {
   const { log } = host;
   const { web } = gui;
-  const { hasTabs, inWork, ask, callTool, inspect, capture, discard, openBlank, viewKey, isSaved, openIn, interrupted, baseName, keepInWork } = documents;
+  const { hasTabs, inWork, ask, callTool, openJobs, inspect, capture, discard, openBlank, viewKey, isSaved, openIn, interrupted, baseName, keepInWork } = documents;
   const inline = Boolean(web.commands.read); // the page takes and gives the project as bytes and knows no files
   const queue = createQueue(); // whoever reads or changes the project
   const onMachine = createQueue(); // whoever uses the machine's engine; always taken before `queue`, never inside it
@@ -87,6 +87,7 @@ export async function startBrowser({ gui, name, cli, cliEnv, workDir, stateDir, 
   let driver = null;
   let running = null; // the page a call of the agent runs in
   let bridge = null;
+  let exchanges = 0; // how often a person put another project in place of the committed one
   let personTouched = personUnsaved; // unsaved work of a person is in `committed`
   let draft = earlierDraft; // file in /work with a person's work that has no file of its own
   const drafts = new Set(); // those of documents in other tabs
@@ -177,18 +178,19 @@ export async function startBrowser({ gui, name, cli, cliEnv, workDir, stateDir, 
     for (const page of pages) follow(page, true);
   }
 
-  const openJobs = async () => (gui.calls.jobs ? await ask(machine, "jobs") : []).filter((job) => !at(job, gui.jobFinished)).map((job) => JSON.stringify(job.id));
+  const jobIds = async () => (await openJobs(machine)).map((job) => JSON.stringify(job.id));
+  const goesOn = async (before) => Boolean(machine) && (await jobIds()).some((id) => !before.includes(id));
 
   // Commands may go on in the background and change the project at their end (proxies, mask tracking).
   async function settled(before) {
-    while (machine && (await openJobs()).some((id) => !before.includes(id))) await delay(JOB_POLL_MS);
+    while (await goesOn(before)) await delay(JOB_POLL_MS);
   }
 
   /** `run` works with the machine's engine and may change the project; what it did is committed. Runs in `exclusive`. */
   async function edit(run) {
     await sync();
     const before = await inspect(machine);
-    const jobs = await openJobs();
+    const jobs = await jobIds();
     try {
       return await run();
     } finally {
@@ -199,14 +201,46 @@ export async function startBrowser({ gui, name, cli, cliEnv, workDir, stateDir, 
     }
   }
 
-  // `run` does not change the project: the person and the agent's other calls go on meanwhile.
+  // `run` does not change the project: the person and the agent's other calls go on meanwhile. It gets what takeResults()
+  // needs to know about the project it works with.
   function withMachine(run) {
     return onMachine(async () => {
-      await queue(async () => {
+      const start = await queue(async () => {
         await pull();
         await sync();
+        return gui.results && { exchanges, path: committed.path, items: itemsById(committed.file, gui.results) };
       });
-      return run();
+      return run(start);
+    });
+  }
+
+  // An output can leave its result in the project itself, such as that an item of a render queue is done; the next output
+  // would repeat it otherwise. Only that is taken over, the person may have changed the rest meanwhile, or opened another
+  // project. `start` is what withMachine() gave the output.
+  async function takeResults(start) {
+    if (!machine || !start.items.size) return;
+    const doc = await capture(machine, false);
+    const after = itemsById(doc.file, gui.results);
+    discard(doc);
+    const found = () => (exchanges === start.exchanges || (start.path && committed.path === start.path) ? newResults(start.items, after, itemsById(committed.file, gui.results), gui.results) : new Map());
+    if (!found().size) return;
+    await queue(async () => {
+      try {
+        await pull(true);
+        const results = found();
+        if (!results.size) return;
+        const project = JSON.parse(fs.readFileSync(committed.file, "utf8"));
+        for (const item of project[gui.results.list]) Object.assign(item, results.get(item.id));
+        const file = path.join(path.dirname(committed.file), `copy-${randomUUID()}.${gui.extension}`);
+        fs.writeFileSync(file, JSON.stringify(project, null, 2));
+        const isMachines = machineVersion === version;
+        replaceCommitted({ ...committed, file, saved: false, dirty: true });
+        if (isMachines) machineVersion = version;
+        editedInPage = false;
+        for (const page of pages) follow(page, false);
+      } finally {
+        sendAll({ type: "free" });
+      }
     });
   }
 
@@ -334,7 +368,7 @@ export async function startBrowser({ gui, name, cli, cliEnv, workDir, stateDir, 
     page.loading = new Promise((resolve) => (page.isLoaded = resolve));
     const text = fs.readFileSync(committed.file, inline ? "base64" : "utf8");
     const { path: file, name: title, dirty } = committed;
-    send(page, { type: "load", lease: lease.id, doc: text, state: { path: file, name: title, dirty }, context, fit: !committed.viewed && !committed.untouched, media: inline ? [] : mediaIn(text) });
+    send(page, { type: "load", lease: lease.id, doc: text, state: { path: file, name: title, dirty }, context, fit: !committed.viewed && !committed.untouched, media: inline ? [] : mediaIn(gui.results ? without(text, [gui.results.list]) : text) });
   }
 
   function loaded(page, message) {
@@ -422,6 +456,7 @@ export async function startBrowser({ gui, name, cli, cliEnv, workDir, stateDir, 
       lease.state = change.state;
       return send(page, { type: "ack", seq: change.seq });
     }
+    if (another) exchanges++;
     if (another && hasTabs) leave(page, before);
     const known = { ...before, draft };
     // It belongs to the project that went away, whose last state must stay in it.
@@ -606,11 +641,11 @@ export async function startBrowser({ gui, name, cli, cliEnv, workDir, stateDir, 
     const tell = (message) => sendAll({ type: "export", path: file, ...message });
     try {
       const { id, client } = await withMachine(async () => {
-        if (!gui.calls.jobs) tell({});
-        const started = await runCommand(step, { path: file }, gui.calls.jobs ? undefined : EXPORT_MS);
+        if (!gui.jobStarted) tell({});
+        const started = await runCommand(step, { path: file }, gui.jobStarted ? undefined : EXPORT_MS);
         return { id: started?.[gui.jobStarted], client: machine };
       });
-      while (gui.calls.jobs) {
+      while (gui.jobStarted) {
         if (machine !== client) throw new Error("the engine ended");
         const job = (await ask(machine, "jobs")).find((j) => j.id === id);
         if (!job) throw new Error("the export is gone");
@@ -753,7 +788,7 @@ export async function startBrowser({ gui, name, cli, cliEnv, workDir, stateDir, 
     });
     const { api, commands: steps } = web;
     const described = web.context && { inspect: steps.inspect, keys: gui.context?.keys, ...web.context };
-    send(page, { type: "welcome", api, commands: steps, context: described, state: { ...gui.state, ...gui.windowState, inside: gui.context?.inside }, extension: gui.extension, projects: Object.keys(web.files ?? { [gui.extension]: {} }), openAccept: web.openAccept, contentRevision: gui.contentRevision, noDocument: gui.noDocument, jobs: Boolean(gui.calls.jobs) });
+    send(page, { type: "welcome", api, commands: steps, context: described, state: { ...gui.state, ...gui.windowState, inside: gui.context?.inside }, extension: gui.extension, projects: Object.keys(web.files ?? { [gui.extension]: {} }), openAccept: web.openAccept, standalone: web.standalone, emptyState: gui.emptyState, contentRevision: gui.contentRevision, viewKeys: gui.viewKeys, noDocument: gui.noDocument, jobs: Boolean(gui.jobStarted) });
     send(page, projectMessage());
     tellRoles();
   }
@@ -762,7 +797,8 @@ export async function startBrowser({ gui, name, cli, cliEnv, workDir, stateDir, 
   // Calls of the agent
 
   // Where a call runs: `direct` asks the machine about its jobs, `output` only writes files there, `machine` may change
-  // the project there (files, and what the browser cannot do), `page` is everything else.
+  // the project there (files, and what the browser cannot do), `page` is everything else. An argument that looks like a file
+  // can be something else in a command of `web.page`.
   function placeOf(params) {
     const { name: tool, arguments: args = {} } = params;
     // Text can hold several commands, and one for an output asks for its parameters.
@@ -771,14 +807,15 @@ export async function startBrowser({ gui, name, cli, cliEnv, workDir, stateDir, 
       const names = [tool, commands.stepName(step)];
       if (names.some((n) => listed(web.direct, n))) return "direct";
       if (names.some((n) => listed(web.outputs, n))) return "output";
-      return names.some((n) => listed(web.machine, n)) || host.namesFile(step) ? "machine" : "page";
+      if (names.some((n) => listed(web.machine, n))) return "machine";
+      return !names.some((n) => listed(web.page ?? [], n)) && host.namesFile(step) ? "machine" : "page";
     });
     if (places.every((place) => place === "direct")) return "direct";
     if (places.every((place) => place === "direct" || place === "output")) return "output";
     return places.every((place) => place === "page") ? "page" : "machine";
   }
 
-  const undoes = (params) => Boolean(web.undo) && [commands.stepName(params.arguments), ...commands.words(params)].some((id) => web.undo.includes(id));
+  const undoes = (params) => Boolean(web.undo) && [params.name, commands.stepName(params.arguments), ...commands.words(params)].some((id) => web.undo.includes(id));
 
   async function engineCall(request, schema, options) {
     const { client } = machine;
@@ -868,10 +905,31 @@ export async function startBrowser({ gui, name, cli, cliEnv, workDir, stateDir, 
     }
   }
 
+  // The engine breaks an output off when it has to open the project of the page. One the agent does not wait for
+  // (`calls.jobs`) therefore keeps it until its end, only the answer goes out at once.
+  function outputCall(request, schema, options) {
+    if (!gui.results) return withMachine(() => engineCall(request, schema, options));
+    return new Promise((resolve, reject) => {
+      withMachine(async (start) => {
+        const jobs = await jobIds();
+        const result = await engineCall(request, schema, options);
+        // What the output wrote is there; an error now would make the agent repeat it.
+        try {
+          if (await goesOn(jobs)) resolve(result);
+          await settled(jobs);
+          await takeResults(start);
+        } catch (err) {
+          log(`cannot take the results of an output into the project: ${err.message}`);
+        }
+        resolve(result);
+      }).catch(reject);
+    });
+  }
+
   async function agentCall(request, schema, options) {
     const place = placeOf(request.params);
     if (place === "direct" && machine) return engineCall(request, schema, options);
-    if (place === "output") return withMachine(() => engineCall(request, schema, options));
+    if (place === "output") return outputCall(request, schema, options);
     if (place === "page" && !halfDone && (editedInPage || !undoes(request.params))) {
       const result = await queue(() => pageCall(request, schema, options));
       if (result !== LOST) return result;

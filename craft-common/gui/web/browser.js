@@ -21,6 +21,7 @@ const MAX_ZOOM = 4;
 const WHOLE_LIMIT = 192 * 1024 * 1024; // larger files of these kinds are slow, or cannot be opened in the browser
 const WHOLE_RE = /\.(mkv|webm|wav|aiff?|flac|ogg|mp3|png|jpe?g|tiff?|exr|dpx|gif)$/i;
 const SNAPSHOT = "workmux-state";
+const UNNAMED = "Untitled"; // a project without a file, in an application that names projects after their file
 
 const delay = (ms) => new Promise((r) => setTimeout(r, ms));
 const within = (promise, ms, what) => Promise.race([promise, delay(ms).then(() => Promise.reject(Object.assign(new Error(`${what} took too long`), { late: true })))]);
@@ -38,6 +39,9 @@ function fill(template, values) {
   if (template && typeof template === "object") return Object.fromEntries(Object.entries(template).map(([k, v]) => [k, fill(v, values)]));
   return template;
 }
+
+// The name of the file at `path` without its extension.
+const stem = (path) => baseName(path).replace(/(.)\.[^.]*$/, "$1");
 
 // Has `values` something for every "{key}" of the command?
 const hasValues = (command, values) => Object.values(fill(command.params ?? {}, values)).every((v) => v != null && !/^\{\w+\}$/.test(v));
@@ -80,6 +84,7 @@ export function start({ status, changed }) {
   let aliases = new Map(); // path on the machine -> { id, alias } of a file the application knows under another name
   let taken = new Set(); // names the documents in the application's tabs have, see saveAs()
   let content = null; // the project when it was last read for its revision: { rest, doc, revision }
+  let unnamed = null; // path in the page of a project that has no file on the machine
   const ours = []; // names of files the application hands over because this page told it to save, not the person
   let acked = null; // version of the state the server has
   let known = null; // version of the state up to which it is known who changed it
@@ -139,7 +144,12 @@ export function start({ status, changed }) {
       if (web.noDocument && err.message.includes(web.noDocument)) return null;
       throw err;
     });
-    return answer && Object.fromEntries(["path", "name", "revision", "dirty", "running", "inside", "tab"].filter((key) => web.state[key]).map((key) => [key, at(answer, web.state[key])]));
+    if (!answer) return null;
+    const keys = ["path", "name", "revision", "dirty", "running", "inside", "tab", ...Object.keys(web.emptyState ?? {})];
+    const state = Object.fromEntries(keys.filter((key) => web.state[key]).map((key) => [key, at(answer, web.state[key])]));
+    if (state.path && state.path === unnamed) state.path = null;
+    if (!web.state.name) state.name = state.path ? stem(state.path) : UNNAMED;
+    return state;
   }
 
   // `mayDiffer`: can the content be another one than last time?
@@ -158,10 +168,18 @@ export function start({ status, changed }) {
   // unless it `mayDiffer`, the last one counts as long as the `rest` of the state is the same.
   async function contentRevision(rest, mayDiffer) {
     if (mayDiffer || rest !== content?.rest) {
-      const doc = at(await runAll(web.commands.read), "data");
-      content = { rest, doc, revision: digest(doc) };
+      const doc = await readProject();
+      const revision = doc === content?.doc ? content.revision : digest(web.viewKeys ? withoutView(doc) : doc);
+      content = { rest, doc, revision };
     }
     return content.revision;
+  }
+
+  // What was in view is a part of the project file, but no change of the project.
+  function withoutView(doc) {
+    const project = JSON.parse(doc);
+    for (const key of web.viewKeys) delete project[key];
+    return quoted(project);
   }
 
   // Empty when there is nothing to describe, e.g. no open sequence.
@@ -177,12 +195,13 @@ export function start({ status, changed }) {
   }
 
   // The application knows media only under names of its own. A path is always a whole JSON string.
-  const toMachine = (text) => [...aliases].reduce((t, [path, { alias }]) => t.replaceAll(quoted(alias), quoted(path)), text);
+  const toMachine = (text) => [...aliases].reduce((t, [path, { alias }]) => t.replaceAll(quoted(alias), quoted(path)), unnamed ? text.replaceAll(quoted(unnamed), "null") : text);
   const toApp = (text) => [...aliases].reduce((t, [path, { alias }]) => t.replaceAll(quoted(path), quoted(alias)), text);
 
-  async function documentText() {
-    // Just read by inspect().
-    if (web.contentRevision) return content.doc;
+  // Just read by inspect() when the content is the revision.
+  const documentText = () => (web.contentRevision ? content.doc : readProject());
+
+  async function readProject() {
     if (inline()) return at(await runAll(web.commands.read), "data");
     const path = `/workmux/${SNAPSHOT}.${web.extension}`;
     await runAll(web.commands.saveCopy, { path });
@@ -216,7 +235,7 @@ export function start({ status, changed }) {
   }
 
   async function addMedia({ id, path, name, size }) {
-    if (size > WHOLE_LIMIT && WHOLE_RE.test(name)) say(`${name} is large for the browser; the Cloud version opens it faster.`);
+    if (size > WHOLE_LIMIT && (web.standalone || WHOLE_RE.test(name))) say(`${name} is large for the browser; the Cloud version opens it faster.`);
     const url = new URL(`media/${id}`, location.href.replace(/[?#].*$/, "")).href;
     const { paths } = await within(app.importFiles([frame.contentWindow.workmuxFile(name, size, url)]), LOAD_MS, `opening ${name}`);
     aliases.set(path, { id, alias: paths[0] });
@@ -248,10 +267,19 @@ export function start({ status, changed }) {
   }
 
   async function openProject({ doc, media, state: { path, name } }) {
-    for (const entry of media) if (aliases.get(entry.path)?.id !== entry.id) await addMedia(entry);
-    const file = new frame.contentWindow.File([toApp(doc)], `${SNAPSHOT}.${web.extension}`);
+    for (const entry of media) {
+      if (aliases.get(entry.path)?.id === entry.id) continue;
+      await addMedia(entry).catch((err) => {
+        if (err.late || !web.standalone) throw err;
+        say(`${entry.name} cannot be shown in the browser: ${err.message}`);
+      });
+    }
+    const keepsNoFile = !path && !web.commands.openAsNew;
+    const file = new frame.contentWindow.File([toApp(doc)], `${keepsNoFile ? UNNAMED : SNAPSHOT}.${web.extension}`);
+    unnamed = null;
     await within(app.openProject(file), LOAD_MS, "opening the project");
     if (path) await saveAs(path);
+    else if (keepsNoFile) unnamed = (await appState()).path;
     else await runAll(web.commands.openAsNew, { path: (await inspect()).path, name });
   }
 
@@ -278,7 +306,7 @@ export function start({ status, changed }) {
   }
 
   async function openNamed(path, data) {
-    const name = baseName(path).replace(/(.)\.[^.]*$/, "$1");
+    const name = stem(path);
     let file = `${name}.${web.extension}`;
     for (let n = 2; taken.has(file); n++) file = `${name} (${n}).${web.extension}`;
     await runAll(web.commands.open, { data, file });
@@ -315,7 +343,7 @@ export function start({ status, changed }) {
   function saveAs(path) {
     if (namesItself()) return saveUnnamed(path);
     const alias = aliasOf(path);
-    if (inline()) ours.push(baseName(alias));
+    if (inline() || web.standalone) ours.push(baseName(alias));
     return runAll(web.commands.saveAs, { path: alias });
   }
 
@@ -416,7 +444,8 @@ export function start({ status, changed }) {
     frame.allow = "fullscreen; clipboard-read; clipboard-write; autoplay";
     window.workmuxNarrow = $("app").clientWidth < NARROW;
     window.workmuxOpens = web.openAccept ? { accept: web.openAccept, projects: web.projects } : null;
-    frame.src = "app/index.html?host=parent";
+    window.workmuxStandalone = web.standalone ? web.api : null;
+    frame.src = `app/index.html?${web.standalone ? "nosw" : "host=parent"}`;
     $("app").prepend(frame);
     layout();
     loading = true;
@@ -439,7 +468,7 @@ export function start({ status, changed }) {
     lease = lastLease = newest = acked = known = null;
     aliases = new Map();
     taken = new Set();
-    content = null;
+    content = unnamed = null;
     ackedBySeq = new Map();
     person = holding = loading = false;
     send({ type: "away" });
@@ -459,6 +488,8 @@ export function start({ status, changed }) {
     if (type === "workmux:input") lastInput = Date.now();
     else if (type === "workmux:files") addFiles(event.data.files);
     else if (type === `${web.api}:ready`) {
+      // It started itself again, e.g. after it lost the graphics card, and has no project any more.
+      if (app) return restart();
       app = frame.contentWindow[web.api];
       loading = false;
       veil();
@@ -472,14 +503,23 @@ export function start({ status, changed }) {
   // /work.
   function saved({ name, saveAs, bytes }) {
     if (name === `${SNAPSHOT}.${web.extension}`) return;
+    const mine = ours.indexOf(name);
+    if (mine >= 0) return ours.splice(mine, 1);
     if (inline()) {
-      const mine = ours.indexOf(name);
-      if (mine >= 0) return ours.splice(mine, 1);
       // Only the application knows whether it saved the project or exported it.
       return step(async () => {
         const { path } = await inspect();
         if (path && baseName(aliasOf(path)) === name) return check();
         store(name, bytes);
+      });
+    }
+    if (web.standalone && name.endsWith(`.${web.extension}`)) {
+      // It does not tell a copy from the project.
+      return step(async () => {
+        const { path } = await appState();
+        if (!path && name === baseName(unnamed ?? "")) unnamed = null; // a person saved it, so it gets a file
+        else if (baseName(path ?? "") !== name) return store(name, bytes);
+        await check();
       });
     }
     if (name.endsWith(`.${web.extension}`) && (saveAs || name === project?.path?.split("/").at(-1))) return step(check);

@@ -10,6 +10,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
+import { isDeepStrictEqual } from "node:util";
 
 import { CallToolResultSchema } from "@modelcontextprotocol/sdk/types.js";
 
@@ -28,6 +29,28 @@ const delay = (ms) => new Promise((r) => setTimeout(r, ms));
 
 /** Value under a dotted key; undefined when a step is missing. The step `*` is the item of a list that is `active`. */
 export const at = (object, keys) => keys.split(".").reduce((o, k) => (k === "*" ? o?.find?.((item) => item.active) : o?.[k]), object);
+
+/** The text of a JSON document without the top-level `keys`. */
+export function without(text, keys) {
+  const document = JSON.parse(text);
+  for (const key of keys) delete document[key];
+  return JSON.stringify(document);
+}
+
+/** The items of `gui.results.list` in a document, by their id. */
+export const itemsById = (file, { list }) => new Map((JSON.parse(fs.readFileSync(file, "utf8"))[list] ?? []).map((item) => [item.id, item]));
+
+/**
+ * What an output made of the items `before` it, by their id: the `gui.results.keys` of those in `after` where it changed one.
+ * Only for the items in `now` that are still set up as they were: ids start from one in every project, and again after a removal.
+ */
+export function newResults(before, after, now, { keys }) {
+  const results = (item) => Object.fromEntries(keys.map((key) => [key, item[key]]));
+  const setUp = (item) => ({ ...item, ...Object.fromEntries(keys.map((key) => [key, null])) });
+  const isDone = ([id, item]) => before.has(id) && !isDeepStrictEqual(results(item), results(before.get(id)));
+  const isSame = ([id]) => now.has(id) && isDeepStrictEqual(setUp(now.get(id)), setUp(before.get(id)));
+  return new Map([...after].filter((entry) => isDone(entry) && isSame(entry)).map(([id, item]) => [id, results(item)]));
+}
 
 /** Puts `values` for the strings "{key}" in `template`. */
 export function fill(template, values) {
@@ -97,6 +120,8 @@ export function createDocuments({ gui, stateDir, workDir, host, agent }) {
   const tabsDir = gui.autosave && path.join(stateDir, "home", gui.autosave.tabs);
   const crashDir = gui.crashCopies && path.join(stateDir, "home", gui.crashCopies.dir);
   const hasTabs = Boolean(gui.calls.close);
+  // What of a document in `file` counts as its content; which part of it was in view does not (`gui.viewKeys`).
+  const contentOf = (file) => (gui.viewKeys ? without(fs.readFileSync(file, "utf8"), gui.viewKeys) : fs.readFileSync(file));
   // Does a document without a path go to the engine as bytes, because it cannot read one from outside /work?
   const opensBytes = JSON.stringify(gui.calls.openAsNew ?? null).includes('"{data}"');
   const endings = new RegExp(`\\.(${[gui.extension, ...Object.keys(gui.web?.files ?? {})].join("|")})$`, "i");
@@ -120,6 +145,13 @@ export function createDocuments({ gui, stateDir, workDir, host, agent }) {
     const dialog = json && gui.dialogResult && at(json, gui.dialogResult);
     if (typeof dialog === "string") throw new Error(`${call}: the application asks in the dialog ${dialog}`);
     return json;
+  }
+
+  /** The jobs of `backend` that still run. */
+  async function openJobs(backend) {
+    if (!gui.calls.jobs) return [];
+    const answer = await ask(backend, "jobs");
+    return (gui.jobList ? at(answer, gui.jobList) : answer).filter((job) => !(gui.jobFinished && at(job, gui.jobFinished)));
   }
 
   // With `gui.busy` the application changes the document by itself for a while, e.g. it notes the digests of linked files.
@@ -149,6 +181,8 @@ export function createDocuments({ gui, stateDir, workDir, host, agent }) {
     // "LINE", in quotes when a script answered it.
     if (state.running) state.running = state.running.replaceAll('"', "").toLowerCase() || null;
     if (gui.autosave) state.path = await locate(backend, state);
+    // A project without a name of its own has that of its file.
+    if (!gui.state.name) state.name = state.path ? path.parse(state.path).name : "Untitled";
     if (gui.context) {
       state.context = pick(gui.context.keys);
       if (gui.context.inside) state.inside = at(json, gui.context.inside);
@@ -161,14 +195,19 @@ export function createDocuments({ gui, stateDir, workDir, host, agent }) {
     const copy = file ?? path.join(stateDir, `copy-${randomUUID()}.${gui.extension}`);
     try {
       await copyTo(backend, copy);
-      return createHash("sha256").update(fs.readFileSync(copy)).digest("hex").slice(0, 32);
+      return createHash("sha256").update(contentOf(copy)).digest("hex").slice(0, 32);
     } finally {
       if (!file) fs.rmSync(copy, { force: true });
     }
   }
 
+  /** Is this an empty document, as `gui.emptyState` describes one? */
+  const isEmpty = (state) => Boolean(gui.emptyState) && !state.path && !state.dirty && Object.entries(gui.emptyState).every(([key, value]) => JSON.stringify(state[key]) === JSON.stringify(value));
+
   // Has nobody changed the empty document `backend` started with, or was given?
-  function isBlank(backend, { revision, name, path: docPath, dirty }) {
+  function isBlank(backend, state) {
+    if (gui.emptyState) return isEmpty(state);
+    const { revision, name, path: docPath, dirty } = state;
     const blank = blanks.get(backend);
     if (blank) return revision === blank.revision && name === blank.name;
     // The digest of the document an engine starts with is not known, its name is: an engine gives it to no other one.
@@ -379,6 +418,10 @@ export function createDocuments({ gui, stateDir, workDir, host, agent }) {
   async function openIn(backend, doc) {
     const notes = [];
     if (doc.untouched) return notes;
+    if (isEmpty(doc)) {
+      await openBlank(backend);
+      return notes;
+    }
     if (doc.viewed) backend.viewed = viewKey(doc);
     let keepsPath = Boolean(doc.path) && inWork(doc.path);
     if (doc.path && !keepsPath) notes.push(`The project was saved to ${doc.path} in the window, outside ${workDir}; it is open without a path now, save it into ${workDir}.`);
@@ -399,11 +442,12 @@ export function createDocuments({ gui, stateDir, workDir, host, agent }) {
         keepsPath = false;
       }
     }
-    if (!keepsPath && opensBytes && fs.statSync(doc.file).size > (gui.maxBytes ?? MAX_BYTES)) {
+    const isTooLarge = opensBytes && fs.statSync(doc.file).size > (gui.maxBytes ?? MAX_BYTES);
+    if (!keepsPath && (isTooLarge || !gui.calls.openAsNew)) {
       const file = keepInWork(doc);
       await ask(backend, "open", { path: file });
       Object.assign(doc, { path: file, name: (await inspect(backend)).name, saved: true, dirty: false });
-      notes.push(`The project is too large to move without a file and was saved as ${file}.`);
+      notes.push(isTooLarge ? `The project is too large to move without a file and was saved as ${file}.` : `The project had no file and cannot move without one; it was saved as ${file}.`);
       keepsPath = true;
     }
     if (!keepsPath) await ask(backend, "openAsNew", { path: doc.file, name: doc.name, ...(opensBytes && { file: `${doc.name}.${gui.extension}`, data: fs.readFileSync(doc.file, "base64") }) });
@@ -439,7 +483,7 @@ export function createDocuments({ gui, stateDir, workDir, host, agent }) {
   }
 
   /** Would ending the engine with `doc` lose nothing? A clean document without a path is an empty or a sample one. */
-  const isKept = (doc) => doc.untouched || doc.saved || Boolean(!gui.recovery && !doc.path && !doc.dirty);
+  const isKept = (doc) => doc.untouched || doc.saved || Boolean(!gui.recovery && !gui.emptyState && !doc.path && !doc.dirty);
 
   // Unsaved documents in the tabs of `backend`, which is about to end, become files in /work; `doc` was in front and has its
   // place. Returns the files. The copies tell the tabs apart, names and revisions can be the same.
@@ -518,5 +562,5 @@ export function createDocuments({ gui, stateDir, workDir, host, agent }) {
     for (const entry of fs.readdirSync(workDir)) if (entry.startsWith(COPY_DIR)) fs.rmSync(path.join(workDir, entry), { recursive: true, force: true });
   }
 
-  return { hasTabs, inWork, ask, callTool, inspect, capture, discard, isBlank, openBlank, viewKey, isSaved, isKept, startWith, undoSwap, show, openIn, interrupted, headlessWith, baseName, keptFile, keepInWork, keepTabs, keepOtherTabs, keepCrashCopies };
+  return { hasTabs, inWork, ask, callTool, openJobs, inspect, capture, discard, isBlank, openBlank, viewKey, isSaved, isKept, startWith, undoSwap, show, openIn, interrupted, headlessWith, baseName, keptFile, keepInWork, keepTabs, keepOtherTabs, keepCrashCopies };
 }

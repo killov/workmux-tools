@@ -35,6 +35,7 @@ import {
   McpError,
   isInitializeRequest,
 } from "@modelcontextprotocol/sdk/types.js";
+import { createWindow } from "./gui/manager.mjs";
 
 // ---------------------------------------------------------------------------------------------
 // Configuration
@@ -478,6 +479,17 @@ function externalizeBlob(c) {
   return { uri: c.uri, mimeType: "text/plain", text: `${c.mimeType || "binary"} content saved to ${file}.` };
 }
 
+// Is a file named anywhere in these arguments? `to` and the like also hold other values ("front").
+function namesFile(value, key = null) {
+  if (typeof value === "string") return FILE_KEYS.has(key) || FILE_LIST_KEYS.has(key) || looksLikePath(value) || (NESTED_FILE_KEYS.has(key) && value.includes("/"));
+  if (Array.isArray(value)) return value.some((v) => namesFile(v, key));
+  return Boolean(value) && typeof value === "object" && Object.entries(value).some(([k, v]) => namesFile(v, k));
+}
+
+// The window people open from WorkMux (gui/): it swaps the engine under a session while the session goes on.
+const isHidden = (tool) => HIDDEN_TOOLS.some((re) => re.test(tool));
+const appWindow = createWindow({ gui: CRAFT.gui, name: APP_NAME, cli: CRAFT_CLI, workDir: WORK_DIR, idleMs: SESSION_IDLE_MS, env, host: { startBackend, resolveInWork, namesFile, isHidden, log } });
+
 async function closeSession(id, reason) {
   const sess = sessions.get(id);
   if (!sess || sess.closing) return;
@@ -488,6 +500,7 @@ async function closeSession(id, reason) {
 }
 
 async function newSession(req, res, body) {
+  appWindow.touch();
   if (sessions.size >= MAX_SESSIONS) {
     // Drop the least recently used session to make room.
     const [oldest] = [...sessions.entries()].sort((a, b) => a[1].lastSeen - b[1].lastSeen);
@@ -506,6 +519,7 @@ async function newSession(req, res, body) {
     log(`cannot start ${CRAFT_CLI}:`, err.message);
     return sendJson(res, 500, { jsonrpc: "2.0", error: { code: -32603, message: `Cannot start ${APP_NAME}: ${err.message}` }, id: body?.id ?? null });
   }
+  appWindow.adopt(sess);
   try {
     sess.httpTransport = new StreamableHTTPServerTransport({
       sessionIdGenerator: () => randomUUID(),
@@ -572,6 +586,7 @@ const httpServer = createServer(async (req, res) => {
     if (pathname === "/healthz") {
       return sendJson(res, shuttingDown ? 503 : 200, { ok: !shuttingDown, sessions: sessions.size });
     }
+    if (!shuttingDown && appWindow.handleHttp(req, res, pathname)) return;
     if (pathname !== MCP_PATH) return sendJson(res, 404, { error: "not found" });
     if (shuttingDown) return sendJson(res, 503, { jsonrpc: "2.0", error: { code: -32000, message: "server is shutting down" }, id: null });
 
@@ -604,6 +619,7 @@ const httpServer = createServer(async (req, res) => {
 // Lifecycle
 
 const idleTimer = setInterval(() => {
+  appWindow.touch();
   const now = Date.now();
   for (const [id, sess] of sessions) if (now - sess.lastSeen > SESSION_IDLE_MS) closeSession(id, "idle");
 }, 60_000);
@@ -614,6 +630,7 @@ async function shutdown(signal) {
   shuttingDown = true;
   log(`${signal}: shutting down`);
   setTimeout(() => process.exit(0), 5_000).unref();
+  const windowClosed = appWindow.shutdown();
   httpServer.close();
   httpServer.closeAllConnections?.();
   // Ask the children to stop right away instead of waiting for stdin EOF timeouts.
@@ -622,6 +639,7 @@ async function shutdown(signal) {
     if (pid) try { process.kill(pid, "SIGTERM"); } catch {}
   }
   await Promise.allSettled([...sessions.keys()].map((id) => closeSession(id, signal)));
+  await windowClosed;
   process.exit(0);
 }
 process.on("SIGTERM", () => shutdown("SIGTERM"));

@@ -1,8 +1,8 @@
 {
   "$schema": "https://app.workmux.com/schemas/workmux-plugin.v1.json",
   "version": 1,
-  "pluginVersion": "1.1.0",
-  "changelog": "A person can open DesignCraft from WorkMux, streamed from the machine, and work on the document together with the bot: they see its steps live, it is told what they changed, and every step happens once also when the page closes in the middle. Without the window nothing changes.",
+  "pluginVersion": "1.1.1",
+  "changelog": "Internal: the shared window code learned to work with an application that has one project without a name and a page of its own, for EffectCraft. Nothing changes for DesignCraft.",
   "slug": "designcraft",
   "name": "DesignCraft",
   "description": "Headless page layout and publishing (DesignCraft from ArtCraft, open source, written in Rust; an InDesign alternative). Creates documents from presets (A4, Letter…) or opens DesignCraft projects, IDML and InDesign .indd/.indt files (converted to IDML), lays out text frames with columns, styles and threading, places images, PDF pages, Word/RTF/Markdown text and Excel tables through the same commands as the desktop app, renders page previews and exports print PDF (PDF/X-4, PDF/X-1a), PNG/JPEG pages, IDML and EPUB.",
