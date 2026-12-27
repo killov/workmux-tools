@@ -99,6 +99,7 @@ const GUI_KEYS = {
   crashCopies: [plain((v) => v === undefined || (isObject(v) && isRelative(v.dir) && isPattern(v.name) && (v.title === undefined || isText(v.title)))), "must have dir (a folder in HOME) and name (a regular expression with the name as its group), title is optional, not with autosave"],
   bridge: [(v) => isObject(v) && isTextList(v.args) && v.args.some((a) => a.includes("{port}")) && ["tokenEnv", "tokenFile", "token"].filter((key) => key in v).length === 1 && (/^[A-Z][A-Z0-9_]*$/.test(v.tokenEnv) || (isText(v.tokenFile) && /^[\w.{}-]+$/.test(v.tokenFile) && v.tokenFile.includes("{port}")) || v.token === false), "must have args with {port} and one of tokenEnv, tokenFile (a file name with {port}) and token, which is false"],
   extension: [(v) => /^[a-z0-9]+$/.test(v), "must be a file extension without the dot"],
+  maxBytes: [(v) => v === undefined || (Number.isInteger(v) && v > 0), "must be a number of bytes"],
   calls: [
     (v, gui) => isObject(v) && hasCalls(v, gui.autosave ? AUTOSAVE_CALLS : GUI_CALLS) && (!v.jobs || isCall(v.jobs)) && ["prepare", "fit"].every((c) => !v[c] || isCall(v[c])) && (!v.inspectWindow || isCallList(v.inspectWindow)) && together(v, DIALOG_CALLS) && (Boolean(gui.autosave) || together(v, TAB_CALLS)) && (!v.switch || (isCall(v.switch) && isCall(v.close))) && (Boolean(gui.recovery || gui.autosave) || isCall(v.close)),
     `must have {name, arguments} for ${GUI_CALLS.join(", ")} (with autosave ${AUTOSAVE_CALLS.join(", ")}), jobs, prepare, fit and inspectWindow (a list) are optional, ${DIALOG_CALLS.join(" and ")} come together, so do ${TAB_CALLS.join(" and ")}, which an application without recovery needs; switch is optional and only with them`,
@@ -106,6 +107,7 @@ const GUI_KEYS = {
   state: [(v, gui) => isObject(v) && (gui.autosave ? AUTOSAVE_STATE : GUI_STATE).every((k) => (k === "revision" && gui.contentRevision ? v[k] === undefined : isText(v[k]))), `must name the keys of ${GUI_STATE.join(", ")} (with autosave ${AUTOSAVE_STATE.join(", ")}) in the answer of inspect, no revision with contentRevision`],
   windowState: [(v, gui) => (gui.calls?.inspectWindow ? isObject(v) && Object.values(v).every(isText) : v === undefined), "must name the keys that differ from state in the answer of inspectWindow, only with that call"],
   context: [(v, gui) => v === undefined || (!gui.recovery && isObject(v) && isObject(v.keys) && Object.values(v.keys).every(isText) && (v.inside === undefined || isText(v.inside)) && isCallList(v.restore)), "must have keys and restore (a list of {name, arguments}), inside is optional, not with recovery"],
+  busy: [(v) => v === undefined || isText(v), "must name a key in the answer of inspect"],
   contentRevision: [plain((v) => v === undefined || v === true), "must be true or left out, not with autosave"],
   copyInWork: [plain((v) => v === undefined || v === true), "must be true or left out, not with autosave"],
   noDocument: [withCall("close", isText), "must be a part of the error of inspect when no document is open, only with calls.close"],
@@ -119,11 +121,13 @@ const GUI_KEYS = {
   dialogResult: [(v, gui) => v === undefined || (!gui.typed && Boolean(gui.calls?.ui) && isText(v)), "must name a key, only with calls.ui and without typed"],
   blockingDialogs: [(v) => v === undefined || v === true, "must be true or left out"],
   typed: [(v) => v === undefined || (isObject(v) && isObject(v.tools) && Object.values(v.tools).every(isText) && isCall(v.list) && isPattern(v.code)), "must have tools (name to the argument with the text), list (a tool call) and code (a regular expression)"],
+  scripts: [(v) => v === undefined || (isObject(v) && Object.values(v).every(isText)), "must map tools and command ids to the argument with the script"],
   openCommands: [(v) => v === undefined || isTextList(v), "must be a list of tools and command ids"],
   exports: [(v) => v === undefined || (isTextList(v) && v.length > 0), "must be a list of command ids"],
   discardCommands: [isTextList, "must be a list of command ids"],
   settings: [(v) => v === undefined || (isObject(v) && Object.values(v).every(isObject)), "must map files in HOME to JSON objects"],
   blockedHosts: [(v) => v === undefined || isTextList(v), "must be a list of host names"],
+  minSize: [(v) => v === undefined || (isObject(v) && [v.width, v.height].every((n) => Number.isInteger(n) && n > 0)), "must have width and height in pixels"],
   web: [(v) => v === undefined || isObject(v), "must be an object"],
 };
 // The keys of `gui` for an application whose own AI agent takes the calls (README, "Through the application's agent").
@@ -132,7 +136,7 @@ const AGENT_KEYS = {
   command: GUI_KEYS.command,
   args: [isTextList, "must be a list of arguments"],
   blockedHosts: GUI_KEYS.blockedHosts,
-  minSize: [(v) => v === undefined || (isObject(v) && [v.width, v.height].every((n) => Number.isInteger(n) && n > 0)), "must have width and height in pixels"],
+  minSize: GUI_KEYS.minSize,
   agent: [(v) => isObject(v), "must be an object"],
 };
 const AGENT_VALUES = {

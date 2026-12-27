@@ -284,6 +284,7 @@ describe("person and agent", () => {
     assert.ok(refused.error);
     assert.match(refused.text, /dialog open in the FakeCraft window \(a file dialog\)/);
     process.kill(running(plugin.dir, "zenity")[0]);
+    await waitFor(() => !running(plugin.dir, "zenity").length, "the end of the dialog");
     await plugin.person("question");
     refused = await s.call("add", { item: "a" });
     assert.match(refused.text, /\(quit\)/);

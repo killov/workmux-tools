@@ -257,8 +257,10 @@ export function createWindow({ gui: settings, name, cli, workDir, idleMs, env, h
     walk(resultJson(result));
   }
 
-  // What keeps the agent out of the window right now; null = nothing.
-  const openDialog = async (w) => (w.desktop.fileDialogs().length ? "a file dialog" : appDialog(w.backend));
+  // What keeps the agent out of the window right now; null = nothing. A file dialog comes from a program of its own, which
+  // can start a moment after the command that asked for it was answered.
+  const openDialog = async (w) => fileDialog(w) ?? (await appDialog(w.backend)) ?? fileDialog(w);
+  const fileDialog = (w) => (w.desktop.fileDialogs().length ? "a file dialog" : null);
 
   async function appDialog(backend) {
     if (!gui.calls.ui) return null;
@@ -275,7 +277,7 @@ export function createWindow({ gui: settings, name, cli, workDir, idleMs, env, h
   // Does the call `params` name one of these commands, by default those that replace the open project without asking? A typed
   // one asks in the window (cancelledDialog), and the same word can be input for another command. Where commands are typed,
   // a call has one step, and its other texts can be anything, such as a label "CLOSE".
-  const discards = (params, ids = gui.discardCommands) => (gui.typed ? ids.includes(commands.stepName(params.arguments)) : someText(params.arguments, (v) => ids.includes(v)));
+  const discards = (params, ids = gui.discardCommands) => (gui.typed ? ids.includes(commands.stepName(params.arguments)) : someText(params.arguments, (v) => ids.includes(v)) || commands.scriptWords(params).some((id) => ids.includes(id)));
 
   const dialogText = (dialog) => `A person has a dialog open in the ${name} window (${dialog}). Nothing was done. Ask them to finish or cancel it, then repeat the call.`;
   const discardText = `The project in the ${name} window has unsaved work of a person, and this command would discard it. Nothing was done. Save the project first, then repeat the call.`;
@@ -321,8 +323,22 @@ export function createWindow({ gui: settings, name, cli, workDir, idleMs, env, h
     return capture(w.backend, true);
   }
 
+  // The application in the window is not confined to /work, and the host does not look into scripts; null = they stay there.
+  function outsideText(params) {
+    for (const text of commands.scriptTexts(params)) {
+      try {
+        if (text.trim()) host.resolveInWork(text, "script");
+      } catch (err) {
+        return `${err.message}. Nothing was done.`;
+      }
+    }
+    return null;
+  }
+
   // Why this call must not reach the window now; null = it may.
   async function refusal(w, link, params) {
+    const outside = outsideText(params);
+    if (outside) return outside;
     const dialog = await openDialog(w);
     if (dialog) return dialogText(dialog);
     const isAlone = () => ![...link.calls].some((c) => c.sent);

@@ -13,5 +13,87 @@
   "base64Formats": { "base64": "pdf" },
   "argBase64Keys": ["base64"],
   "jsonTextKeys": ["script"],
-  "previewTools": ["render_page"]
+  "previewTools": ["render_page"],
+  "fileKeys": ["coverImage"],
+  "gui": {
+    "port": 8081,
+    "command": "designcraft",
+    "args": ["--control", "{port}"],
+    "bridge": { "args": ["--connect", "{port}"], "token": false },
+    "extension": "designcraft",
+    "maxBytes": 3000000,
+    "crashCopies": { "dir": ".local/share/designcraft/recovery", "name": "^(\\d+)\\.designcraft$", "title": "title" },
+    "calls": {
+      "inspect": [{ "name": "batch", "arguments": { "commands": [{ "command": "links.progress" }, { "command": "document.inspect" }] } }],
+      "inspectWindow": [
+        { "name": "batch", "arguments": { "commands": [{ "command": "links.progress" }, { "command": "document.inspect" }] } },
+        { "name": "ui_inspect", "arguments": {} }
+      ],
+      "saveCopy": { "name": "execute", "arguments": { "command": "file.saveACopy", "params": { "path": "{path}" } } },
+      "open": { "name": "open_document", "arguments": { "path": "{path}" } },
+      "openAsNew": { "name": "execute", "arguments": { "command": "file.openBytes", "params": { "name": "{name}", "base64": "{data}" } } },
+      "markDirty": { "name": "batch", "arguments": { "commands": [{ "command": "view.lockColumnGuides", "params": {} }, { "command": "view.lockColumnGuides", "params": {} }] } },
+      "new": { "name": "new_document", "arguments": { "preset": "Letter" } },
+      "close": { "name": "execute", "arguments": { "command": "file.close", "params": {} } },
+      "prepare": { "name": "new_document", "arguments": { "preset": "Letter" } },
+      "fit": { "name": "ui_set", "arguments": { "fit": "page" } },
+      "ui": { "name": "ui_inspect", "arguments": {} },
+      "dismiss": { "name": "dialog_cancel", "arguments": {} }
+    },
+    "state": { "path": "results.0.results.1.path", "name": "results.0.results.1.title", "dirty": "results.0.results.1.dirty", "pages": "results.0.results.1.pageCount" },
+    "windowState": { "tab": "results.1.activeDocument" },
+    "sameDocument": ["path", "name", "pages"],
+    "noDocument": "no document open",
+    "busy": "results.0.results.0.checking",
+    "contentRevision": true,
+    "copyInWork": true,
+    "trustDirty": true,
+    "untouchedRevision": 0,
+    "untouchedName": "Untitled-1",
+    "context": {
+      "keys": {
+        "layer": "results.0.results.1.activeLayer",
+        "items": "results.0.results.1.selection.items",
+        "story": "results.0.results.1.selection.text.story",
+        "anchor": "results.0.results.1.selection.text.anchor",
+        "focus": "results.0.results.1.selection.text.focus"
+      },
+      "restore": [
+        { "name": "execute", "arguments": { "command": "layer.activate", "params": { "id": "{layer}" } } },
+        { "name": "execute", "arguments": { "command": "selection.set", "params": { "ids": "{items}" } } },
+        { "name": "execute", "arguments": { "command": "text.select", "params": { "story": "{story}", "anchor": "{anchor}", "focus": "{focus}" } } }
+      ]
+    },
+    "dialogs": ["dialog"],
+    "scripts": { "batch": "script", "script.run": "text" },
+    "openCommands": [
+      "new_document",
+      "open_document",
+      "file.new",
+      "file.newSample",
+      "file.open",
+      "file.openBytes",
+      "file.openIdml",
+      "file.openRecent",
+      "file.recovery.open",
+      "file.activate",
+      "data.merge"
+    ],
+    "exports": [
+      "export_png",
+      "file.exportBatch",
+      "file.exportEpub",
+      "file.exportFixedEpub",
+      "file.exportHtml",
+      "file.exportIdml",
+      "file.exportPdf",
+      "file.exportPptx",
+      "file.exportXml",
+      "file.package",
+      "file.printBooklet"
+    ],
+    "discardCommands": ["file.close", "file.revert", "app.quit"],
+    "minSize": { "width": 1000, "height": 600 },
+    "blockedHosts": ["api.github.com", "github.com"]
+  }
 }

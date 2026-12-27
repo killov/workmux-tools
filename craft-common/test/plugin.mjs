@@ -191,6 +191,24 @@ export const NAMED = {
   },
 };
 
+// An application like NAMED without a version in the browser: it starts with an empty document only headless, takes commands
+// also as a script and small documents as bytes (fake-layout-engine.mjs).
+export const LAYOUT = {
+  ...NAMED,
+  web: undefined,
+  blockingDialogs: undefined,
+  args: ["--control", "{port}", "--layout"],
+  bridge: { args: ["--bridge", "127.0.0.1:{port}", "--layout"], token: false },
+  maxBytes: 700_000,
+  calls: { ...NAMED.calls, inspect: [tool("inspect")], inspectWindow: [tool("inspect"), tool("ui")], prepare: execute("new"), dismiss: tool("dismiss") },
+  state: { path: "results.0.path", name: "results.0.title", dirty: "results.0.dirty" },
+  windowState: { tab: "results.1.session.documents.*.index" },
+  context: { keys: { space: "results.0.space" }, restore: NAMED.context.restore },
+  untouchedName: "Untitled1",
+  busy: "results.0.checking",
+  scripts: { script: "text" },
+};
+
 // An application that takes calls only through its own agent (fake-agent-engine.mjs).
 export const AGENT = {
   port: 8081,
@@ -200,7 +218,7 @@ export const AGENT = {
 };
 
 // The arguments that give the fake CLI the engine of another application than GUI's.
-const ENGINE_ARGS = new Map([[TABS, ["--tabs"]], [INLINE, ["--inline"]], [NAMED, ["--named"]], [AGENT, ["--agent"]]]);
+const ENGINE_ARGS = new Map([[TABS, ["--tabs"]], [INLINE, ["--inline"]], [NAMED, ["--named"]], [LAYOUT, ["--layout"]], [AGENT, ["--agent"]]]);
 
 // The version in the browser, for plugins started with `web: WEB`.
 export const WEB = {

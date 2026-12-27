@@ -7,7 +7,7 @@ a container and exposes it to WorkMux bots as a streamable HTTP MCP server. Bots
 `designcraft__<tool>`.
 
 The plugin is built from the shared Craft base in [`craft-common/`](../craft-common/): `server.mjs`, `meminfo.c`,
-`package.json`, `package-lock.json` and `Dockerfile` here are generated — edit `craft.json` or `craft-common/` and run
+`package.json`, `package-lock.json`, `Dockerfile` and `gui/` here are generated — edit `craft.json` or `craft-common/` and run
 `node craft-common/sync.mjs` instead.
 
 ## What a bot can do
@@ -83,11 +83,77 @@ Layout and rendering run on the CPU, so no GPU is needed; the fonts ship inside 
 `meminfo.c` shim caps `MemTotal` in `/proc/meminfo` by the container's memory limit
 ([details](../craft-common/README.md#working-memory-in-a-container)).
 
+## The window
+
+People can open DesignCraft from WorkMux while the bot works: the desktop app runs on the machine and the page shows its
+picture. Both work on the same document. The person sees the bot's steps live, the bot is told when the person changed
+something, and after closing the bot goes on without a window. How it works is in
+[`craft-common/`](../craft-common/README.md#the-window).
+
+**There is no version in the person's browser.** DesignCraft has a web build, but a page around it can neither send it a
+command nor read the document, so the bot and the person could not share one. Checked on 2026-12-27: the build of 0.21.1 in
+a frame with `?host=parent` sends no message to the page around it and offers nothing but the start of its WebAssembly
+module, and the sources up to 0.23.0 and `main` have no such interface.
+
+- **Documents and exports are files in `/work`.** The file dialogs of the app start there. An export runs on the machine.
+- **Closing the page or losing the connection** stops nothing: the app goes on, every step of the bot happens once, and
+  the page shows the current state on return.
+- **Opening and closing** keep the document, its path, unsaved changes, layer, selection and text cursor, and do not write
+  the document's file. The undo history, the shown page and the zoom are lost in both directions; the first two undo steps
+  after it are "Lock Column Guides" and change nothing.
+- **Exports of the bot** (`export_png`, `file.exportPdf`, `file.exportIdml`, `file.package`, …) run beside the window in an
+  engine of their own, on a copy of the document, so both can work on meanwhile. In a `batch` together with other steps an
+  export runs in the window, which answers a call for about 70 s at most.
+- **A role that only allows watching** sees everything; its mouse, keys and clipboard are dropped on the server. Without
+  the token of WorkMux the port answers 401.
+
+### Limits
+
+- **Tabs.** The bot works in the tab that is shown. When a person goes to another one, the bot is told. The other tabs do
+  not outlive the window: unsaved ones are saved as `/work/<name>-window-<time>.designcraft`, and the bot is told.
+- **An unsaved document larger than 3 MB that has no file yet** becomes such a `-window-` file when the window opens or
+  closes, because it does not fit into a message to the engine. One that has a file keeps it.
+- **Shared selection.** Selection, text cursor and layer belong to the document, so a click of the person moves them for the
+  bot too.
+- **Paths.** The app in the window can read and write outside `/work` as the container's user, the headless engine cannot. The bridge
+  therefore also checks the paths in a `batch` `script` and in `script.run` while the window is open. Files that a document links to are not checked.
+- While a file dialog or a dialog of the app is open, the bot's calls are refused with a message.
+- Commands that would discard a person's unsaved work are refused, in scripts too.
+- When the app crashes or the person quits it, the bot goes on with a copy at most about 10 s old; a newer state that the
+  app saved itself becomes a `-window-` file in `/work`.
+- After a document with large linked files was opened, the bot's first call waits until the app has read them, at most 15 s.
+- An uploaded file can be read-only for the app; save such a document under a new name.
+- The app draws about 10 times a second without a GPU. A very quick drag can be missed.
+- The app cannot reach `api.github.com` and `github.com`: the check for updates fails and the pinned version stays.
+- The clipboard needs the browser's permission, see the buttons at the top.
+- **On a phone** (tried at 390×844 with touch in Chromium's emulation): the whole app is visible, scaled down from a desktop
+  1000 px wide, so its panels are tiny; there is no zoom of the picture. Watching the bot and selecting a frame with a tap work. A real phone was
+  **not verified**.
+
+### Measured
+
+On 2026-12-27 on amd64 in a container with 2 CPUs and 4 GB, no GPU, on a shared machine; a one-page flyer, viewer open:
+
+| | Version 1.0.1 | 1.1.0, window closed | 1.1.0, window open |
+| --- | --- | --- | --- |
+| Files in the image | 372 MB | 1358 MB | |
+| Memory of the container | | 77–102 MB | 290 MB |
+| CPU, idle | | 0.0 cores | 0.4–0.7 cores, up to 0.9 with a blinking text cursor |
+| Call of the bot | | a few ms | 1.3–2.0 s |
+| Export to PDF | | | 1.6–2.1 s |
+
+- The app draws all the time, also when nobody watches: a window left open costs its CPU until it is closed.
+- Opening took 3–4 s. With four pictures of 7 MB each (a document of 28 MB) it took 8 s, the container had 0.5 GB, a call of the bot
+  took 2.3–2.9 s and the export to PDF 3.6 s.
+- The image grew by the desktop app (161 MB), Mesa with LLVM for drawing without a GPU and the libraries of `zenity`, which
+  shows the file dialogs.
+- **Not verified:** arm64 (only the checksum of the package) and a GPU.
+
 ## Version
 
 DesignCraft **0.21.1**, pinned in `craft.json` with the SHA-256 of the release `.deb` (amd64 and arm64); the
-generated `Dockerfile` carries them as `ARG` defaults. Only `designcraft-cli` and its licence files are extracted from
-the package; the desktop app and its X11/Wayland/GPU libraries are not installed. To update, change `version` and both
+generated `Dockerfile` carries them as `ARG` defaults. `designcraft-cli`, the desktop app
+`designcraft` and the licence files are extracted from the package. To update, change `version` and both
 checksums in `craft.json` from the release's `SHA256SUMS.txt` (no `-rc` releases) and run `node craft-common/sync.mjs`.
 
 ## Environment
@@ -101,7 +167,10 @@ checksums in `craft.json` from the release's `SHA256SUMS.txt` (no `-rc` releases
 | `CRAFT_START_TIMEOUT_MS` | `30000` | start of a DesignCraft process |
 | `SESSION_IDLE_MINUTES` | `30` | close an MCP session after this much inactivity |
 | `MAX_SESSIONS` | `4` | DesignCraft processes at once; the least recently used is closed beyond it |
-| `DESIGNCRAFT_*` | — | passed to `designcraft-cli` |
+| `CRAFT_GUI_PORT` | `8081` | HTTP port of the window (`gui.port` in `craft.json`) |
+| `CRAFT_GUI_DIR` | `~/.craft-window` | working files of the window, outside `/work` |
+| `WORKMUX_UI_TOKEN` | — | secret that WorkMux sends with every request of the window; without it the window stays closed ([contract](../craft-common/README.md#the-contract-with-workmux)) |
+| `DESIGNCRAFT_*` | — | passed to the headless `designcraft-cli` |
 
 ## Run locally
 
@@ -116,4 +185,4 @@ Then point any MCP client with streamable HTTP at `http://localhost:8080/mcp`.
 ## License
 
 This wrapper is MIT (see the repository's `LICENSE`). DesignCraft itself is MIT/Apache-2.0; its licence files are in
-the image under `/usr/share/doc/designcraft`.
+the image under `/usr/share/doc/designcraft`. The window's page uses noVNC (MPL-2.0), unmodified, installed from npm.

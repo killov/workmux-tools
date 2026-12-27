@@ -1,8 +1,8 @@
 {
   "$schema": "https://app.workmux.com/schemas/workmux-plugin.v1.json",
   "version": 1,
-  "pluginVersion": "1.1.2",
-  "changelog": "Fix: in the version of the window in the browser, what a person changed while disconnected is taken over also when the connection returns more than 10 s after their last input, or ended right after the project opened.",
+  "pluginVersion": "1.1.3",
+  "changelog": "Fix: a file dialog that a command of the bot opens in the Cloud version of the window a moment after its answer is closed and told, too. Internal: the shared window code learned to work with scripts and small messages, for DesignCraft.",
   "slug": "cadcraft",
   "name": "CADCraft",
   "description": "Headless 2D CAD drafting app (CADCraft from ArtCraft, open source, written in Rust) with an AutoCAD-style command line. Draws floor plans and technical drawings — lines, polylines, rectangles, arcs, hatches, text, dimensions, leaders, layers and blocks — through 450+ commands and .scr scripts, opens and saves DXF and DWG, renders PNG previews and exports PDF and SVG. 2D drafting only, not 3D parametric modeling: for 3D parts use solidcraft.",

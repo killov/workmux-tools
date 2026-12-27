@@ -16,11 +16,15 @@ import { CallToolResultSchema } from "@modelcontextprotocol/sdk/types.js";
 import { freeFile, replaceFile } from "./files.mjs";
 
 export const QUERY_TIMEOUT_MS = 20_000;
+const BUSY_MS = 15_000; // an inspect waits this long for work of the application itself, see `gui.busy`
+const BUSY_STEP_MS = 200;
 const MAX_NAME = 100;
 const MAX_PATH = 500;
 const COPY_DIR = ".workmux-window-"; // in /work, the engines write nowhere else
 const SESSION = "copy"; // name of the only copy in such a folder
-const MAX_BYTES = 11 * 1024 * 1024; // of a document that goes to an engine as base64: its messages end at 16 MiB
+const MAX_BYTES = 11 * 1024 * 1024; // of a document that goes to an engine as base64: the messages of most end at 16 MiB
+
+const delay = (ms) => new Promise((r) => setTimeout(r, ms));
 
 /** Value under a dotted key; undefined when a step is missing. The step `*` is the item of a list that is `active`. */
 export const at = (object, keys) => keys.split(".").reduce((o, k) => (k === "*" ? o?.find?.((item) => item.active) : o?.[k]), object);
@@ -35,6 +39,9 @@ export function fill(template, values) {
   if (template && typeof template === "object") return Object.fromEntries(Object.entries(template).map(([k, v]) => [k, fill(v, values)]));
   return template;
 }
+
+// Did every "{key}" of a filled template have a value?
+const isWhole = (value) => value !== undefined && (!value || typeof value !== "object" || Object.values(value).every(isWhole));
 
 /** The answer of a tool as JSON; null when it is something else. */
 export function resultJson(result) {
@@ -115,13 +122,22 @@ export function createDocuments({ gui, stateDir, workDir, host, agent }) {
     return json;
   }
 
+  // With `gui.busy` the application changes the document by itself for a while, e.g. it notes the digests of linked files.
+  // The state after that counts, or it would pass for work of a person.
+  async function askSettled(backend, call) {
+    for (const end = Date.now() + BUSY_MS; ; await delay(BUSY_STEP_MS)) {
+      const json = await ask(backend, call);
+      if (!gui.busy || !at(json, gui.busy) || Date.now() > end) return json;
+    }
+  }
+
   // `none`: the last tab was closed, no document is open. With `gui.contentRevision` a copy is made, into `file` if given.
   async function inspect(backend, file) {
     if (gui.agent) return (await agent).inspect(backend);
     const inWindow = backend.inWindow && gui.windowState;
     let json;
     try {
-      json = await ask(backend, inWindow ? "inspectWindow" : "inspect");
+      json = await askSettled(backend, inWindow ? "inspectWindow" : "inspect");
     } catch (err) {
       if (!gui.noDocument || !err.message.includes(gui.noDocument)) throw err;
       return { path: null, name: "", revision: 0, dirty: false, none: true };
@@ -152,9 +168,11 @@ export function createDocuments({ gui, stateDir, workDir, host, agent }) {
   }
 
   // Has nobody changed the empty document `backend` started with, or was given?
-  function isBlank(backend, { revision, name }) {
+  function isBlank(backend, { revision, name, path: docPath, dirty }) {
     const blank = blanks.get(backend);
     if (blank) return revision === blank.revision && name === blank.name;
+    // The digest of the document an engine starts with is not known, its name is: an engine gives it to no other one.
+    if (gui.contentRevision) return name === gui.untouchedName && !docPath && !dirty;
     return revision <= gui.untouchedRevision && (!gui.untouchedName || name === gui.untouchedName);
   }
 
@@ -332,8 +350,8 @@ export function createDocuments({ gui, stateDir, workDir, host, agent }) {
   // Where the agent and the person were in the document; what is not there any more is left out.
   async function restoreContext(backend, doc) {
     if (!gui.context || !doc.context) return [];
-    for (const step of gui.context.restore) {
-      await callTool(backend, "context", fill(step, doc.context)).catch((err) => log(`cannot restore a part of the context: ${err.message}`));
+    for (const step of gui.context.restore.map((template) => fill(template, doc.context)).filter(isWhole)) {
+      await callTool(backend, "context", step).catch((err) => log(`cannot restore a part of the context: ${err.message}`));
     }
     return interrupted(doc);
   }
@@ -381,7 +399,7 @@ export function createDocuments({ gui, stateDir, workDir, host, agent }) {
         keepsPath = false;
       }
     }
-    if (!keepsPath && opensBytes && fs.statSync(doc.file).size > MAX_BYTES) {
+    if (!keepsPath && opensBytes && fs.statSync(doc.file).size > (gui.maxBytes ?? MAX_BYTES)) {
       const file = keepInWork(doc);
       await ask(backend, "open", { path: file });
       Object.assign(doc, { path: file, name: (await inspect(backend)).name, saved: true, dirty: false });
@@ -448,12 +466,12 @@ export function createDocuments({ gui, stateDir, workDir, host, agent }) {
     return kept;
   }
 
-  // The name of the document an autosave of the application holds; undefined for another file.
-  function crashName(entry) {
-    const name = entry.match(gui.crashCopies.name)?.[1];
+  // The name of the document that `file`, an autosave of the application, holds; undefined for another file.
+  function crashName(file) {
+    const name = path.basename(file).match(gui.crashCopies.name)?.[1];
     if (!name || !gui.crashCopies.title) return name;
     try {
-      return JSON.parse(fs.readFileSync(path.join(crashDir, `${name}.json`), "utf8"))[gui.crashCopies.title];
+      return JSON.parse(fs.readFileSync(path.join(path.dirname(file), `${name}.json`), "utf8"))[gui.crashCopies.title];
     } catch {
       return name; // The application ended before it wrote about the copy.
     }
@@ -463,9 +481,10 @@ export function createDocuments({ gui, stateDir, workDir, host, agent }) {
   function keepCrashCopies(doc) {
     const kept = [];
     if (!crashDir || !fs.existsSync(crashDir)) return kept;
-    for (const entry of fs.readdirSync(crashDir)) {
+    // An application can keep them in a folder of each run.
+    for (const entry of fs.readdirSync(crashDir, { recursive: true })) {
       const file = path.join(crashDir, entry);
-      const name = crashName(entry);
+      const name = crashName(file);
       if (!name || (name === doc.name && fs.statSync(file).mtimeMs <= doc.time)) continue;
       kept.push(keepInWork({ name, file }));
     }
