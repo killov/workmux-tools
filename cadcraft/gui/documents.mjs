@@ -5,7 +5,8 @@
 // Everything here follows the `gui` key of craft.json: which tool calls inspect, copy and open a document, and how the
 // application starts with one. With `gui.autosave` the application starts empty and gets the document through the tool
 // calls the headless engine gets it with: copies are autosaves of the application, opened by its own recovery. Without
-// `gui.recovery` it starts empty as well, and gets the document through the calls that open it headless.
+// `gui.recovery` it starts empty as well, and gets the document through the calls that open it headless. With `gui.agent`
+// all of that is up to agent.mjs.
 
 import { randomUUID } from "node:crypto";
 import fs from "node:fs";
@@ -81,7 +82,7 @@ export function takeChange(link, name) {
 
 export const sameBytes = (a, b) => fs.existsSync(a) && fs.readFileSync(a).equals(fs.readFileSync(b));
 
-export function createDocuments({ gui, stateDir, workDir, host }) {
+export function createDocuments({ gui, stateDir, workDir, host, agent }) {
   const { log } = host;
   const journal = path.join(stateDir, "swap.json");
   const blanks = new WeakMap(); // backend -> revision of the empty document it was given
@@ -114,6 +115,7 @@ export function createDocuments({ gui, stateDir, workDir, host }) {
 
   // `none`: the last tab was closed, no document is open.
   async function inspect(backend) {
+    if (gui.agent) return (await agent).inspect(backend);
     const inWindow = backend.inWindow && gui.windowState;
     let json;
     try {
@@ -204,6 +206,7 @@ export function createDocuments({ gui, stateDir, workDir, host }) {
   }
 
   async function capture(backend, inWindow) {
+    if (gui.agent) return withoutFile(backend, await inspect(backend));
     const file = path.join(stateDir, `copy-${randomUUID()}.${gui.extension}`);
     let state;
     if (gui.autosave) state = await copyWithState(backend, file);
@@ -214,6 +217,9 @@ export function createDocuments({ gui, stateDir, workDir, host }) {
     }
     return { ...state, file, saved: isSaved(state, file, inWindow), untouched: !state.path && isBlank(backend, state), viewed: inWindow || backend.viewed === viewKey(state) };
   }
+
+  // With `gui.agent` no copy is made: the headless engine next to the window has the document as well.
+  const withoutFile = (backend, state) => ({ ...state, file: null, saved: false, untouched: isBlank(backend, state), viewed: true });
 
   // Which document of an engine a person has seen, so that its view is theirs (`backend.viewed`).
   const viewKey = ({ path: docPath, name }) => docPath ?? name;
@@ -376,9 +382,11 @@ export function createDocuments({ gui, stateDir, workDir, host }) {
   /** The name of `doc` as a file name, without an extension. */
   const baseName = (doc) => (doc.name?.replace(endings, "") || "project").replace(/[^\p{L}\p{N} ._-]/gu, "_").slice(0, 80);
 
+  const keptFile = (doc) => freeFile(path.join(workDir, `${baseName(doc)}-window-${new Date().toISOString().slice(0, 19).replace(/[-:]/g, "").replace("T", "-")}.${gui.extension}`));
+
   // Work with no session to take it becomes a file the person and the bot can see.
   function keepInWork(doc) {
-    const file = freeFile(path.join(workDir, `${baseName(doc)}-window-${new Date().toISOString().slice(0, 19).replace(/[-:]/g, "").replace("T", "-")}.${gui.extension}`));
+    const file = keptFile(doc);
     fs.copyFileSync(doc.file, file);
     return file;
   }
@@ -445,5 +453,5 @@ export function createDocuments({ gui, stateDir, workDir, host }) {
     for (const entry of fs.readdirSync(workDir)) if (entry.startsWith(COPY_DIR)) fs.rmSync(path.join(workDir, entry), { recursive: true, force: true });
   }
 
-  return { hasTabs, inWork, ask, callTool, inspect, capture, discard, isBlank, openBlank, viewKey, isSaved, isKept, startWith, undoSwap, show, openIn, interrupted, headlessWith, baseName, keepInWork, keepTabs, keepOtherTabs, keepCrashCopies };
+  return { hasTabs, inWork, ask, callTool, inspect, capture, discard, isBlank, openBlank, viewKey, isSaved, isKept, startWith, undoSwap, show, openIn, interrupted, headlessWith, baseName, keptFile, keepInWork, keepTabs, keepOtherTabs, keepCrashCopies };
 }

@@ -22,5 +22,40 @@
   },
   "callTimeoutMs": 600000,
   "engineRoots": false,
-  "mcpArgs": ["--restricted", "--deep", "--all-tools"]
+  "mcpArgs": ["--restricted", "--deep", "--all-tools"],
+  "gui": {
+    "port": 8081,
+    "command": "craft-anything",
+    "args": [],
+    "blockedHosts": [
+      "api.github.com",
+      "github.com"
+    ],
+    "minSize": { "width": 1000, "height": 560 },
+    "agent": {
+      "files": {
+        ".config/craft-anything/config.toml": "version = 1\nmode = \"experienced\"\ndeep_mode = true\nfirst_run_done = true\n\n[ai]\nfallback_chain = []\n\n[[ai.backends]]\nname = \"WorkMux\"\nkind = \"openai_compatible\"\nmodel = \"bot\"\nbase_url = \"{url}\"\nmax_turns = 100000\ntimeout_secs = 86400\ncontext_tokens = 200000\n\n[ai.roles]\nlead = \"WorkMux\"\n",
+        ".local/share/ai.storyteller.craft-anything/app.ron": "{\n    \"craft-anything-ui\": \"{\\\"backend\\\":\\\"WorkMux\\\"}\",\n}\n"
+      },
+      "chat": {
+        "x": 380,
+        "fromBottom": 100
+      },
+      "front": [["key", "Escape"], ["key", "Escape"], ["key", "ctrl+k"], ["type", "Session status"], ["key", "Return"]],
+      "log": ".config/craft-anything/desktop.log",
+      "turnOver": "WorkMux: \\d+ in / \\d+ out",
+      "outputs": [
+        "core_evidence_export",
+        "core_report_save",
+        "core_report_write",
+        "core_packed_files_unpack",
+        "js_sources_restore",
+        "firmware_image_extract",
+        "native_source_folder_write",
+        "game_unity_asset_export",
+        "game_unreal_texture_export",
+        "game_pak_extract"
+      ]
+    }
+  }
 }

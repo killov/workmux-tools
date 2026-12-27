@@ -139,7 +139,8 @@ manifest) and work on the document the agent has open. Without an open window no
 app, the same headless child per session.
 
 An application that also has a web version can run in the person's browser instead of being streamed: `gui.web` adds that
-version next to the streamed one ("Cloud") and makes it the default, see [In the browser](#in-the-browser).
+version next to the streamed one ("Cloud") and makes it the default, see [In the browser](#in-the-browser). An application
+that no CLI can reach, but whose own AI agent works in its window, is driven [through that agent](#through-the-applications-agent).
 
 ### How it works
 
@@ -153,6 +154,7 @@ version next to the streamed one ("Cloud") and makes it the default, see [In the
 | `desktop.mjs` | the processes: Xvnc, openbox, PulseAudio, the application, a proxy that blocks its update check |
 | `web.mjs`, `rfb.mjs`, `web/` | HTTP and WebSockets on `ui.port`, the input filter for viewers, the page (`window.js`, and `cloud.js` with noVNC; `first-frame.js` decides when its picture is there) |
 | `browser.mjs`, `control.mjs`, `web/browser.js`, `web/frame.js` | only with `gui.web`: the project between the page and the machine, the control port for the CLI, the page around the application and the script inside its frame |
+| `agent.mjs`, `investigation.mjs` | only with `gui.agent`: the endpoint the application's agent asks for work, and the investigation of Craft Anything between the window and the engine next to it |
 | `install.sh`, `conf/` | Debian packages and configuration for the image |
 
 - **Open.** The manager waits until no call and no job runs, copies the document, starts the application with it, starts
@@ -321,6 +323,31 @@ What the page needs from whoever embeds it: a proxy that passes `/page` and the 
 `Content-Encoding` and the `Content-Security-Policy` of the answers unchanged; and a frame with
 `allow="fullscreen; clipboard-read; clipboard-write; autoplay"` and, when it has a `sandbox`, at least `allow-scripts allow-same-origin`.
 
+### Through the application's agent
+
+Craft Anything has no control port and its CLI cannot connect to the desktop program, but the program has an AI agent that
+calls the tools of the window's own session and asks an OpenAI-compatible service what to do. With `gui.agent` that service is
+`agent.mjs`, on loopback under a random path that is in the application's configuration only (mode 0600) and never logged.
+
+- **Calls.** The agent's question stays unanswered (empty pieces of a stream) until the bot has a call; the answer is that
+  call, or all that wait. The results come back with the next question and are matched by their ids. A question without the
+  result of a call that went out ends that call with "it is not known whether"; no call goes out twice. Tools in a group
+  that the agent has not turned on are preceded by `enable_toolset`.
+- **Starting the agent.** `desktop.mjs` types one sentence into its box with `xdotool`, the only thing done through the
+  user interface; the steps in `front` show that box first when a person can be elsewhere. It waits until the person
+  has been quiet for a second. The application's log tells when a turn is over.
+- **What a person decides** stays theirs: Stop ends the turn and the bot is told, a message to the agent goes to the bot, and a question
+  whether something may run is never answered by the plugin. Tools in `hideTools` are refused.
+- **The engine next to it.** The session's headless engine (`machine`) stays and gets every call as well, except `outputs`,
+  which only write files: at the same time when the call changes nothing (`idempotentHint`), otherwise after the window
+  did it, in the same order. Its answer goes to the bot, because the agent shortens long ones. When the two differ,
+  the state of the window is taken over and counts. After a crash of the window the session goes on in the machine; a machine
+  that ended is replaced by a new one with the state of the window.
+- **Changes of a person.** `investigation.mjs` reads both sides through tools and writes the difference; nothing is saved as a whole.
+  The questions show up in the panel, so they come only after input of a person.
+- **The assumptions about the version** are all in `gui.agent` of `craft.json`: the configuration files, the place of the box, the
+  steps to it and the line in the log. Check them with every update of the application.
+
 ### The `gui` key
 
 [`filmcraft/craft.json`](../filmcraft/craft.json) is a complete example, [`anicraft/craft.json`](../anicraft/craft.json) one with `autosave`,
@@ -355,6 +382,17 @@ What the page needs from whoever embeds it: a proxy that passes `/page` and the 
 | `settings` | optional; JSON files in the window's `HOME` and the values set in them before each start (no welcome dialog, no auto-save into `/work`) |
 | `blockedHosts` | optional; hosts the application cannot reach, i.e. where it looks for updates; everything else passes |
 | `web` | optional; the version in the browser, see below |
+
+With `agent` only `port`, `command`, `args`, `blockedHosts` and these:
+
+| Key | Meaning |
+| --- | --- |
+| `minSize` | optional; `width` and `height` below which the application cannot be used: a smaller page gets a larger desktop in its proportions, scaled down |
+| `agent.files` | files in the window's `HOME` → their text, written before each start; `{url}` is the address of the service. They choose it, skip the welcome and show the agent |
+| `agent.chat` | `x` and `fromBottom`: pixels from the left and from the bottom of the desktop to the agent's box |
+| `agent.front` | steps of `xdotool`, `["key", …]` or `["type", …]`, that show the box from anywhere in the application |
+| `agent.log`, `agent.turnOver` | the application's log in `HOME` and a regular expression for the line that ends a turn |
+| `agent.outputs` | tools that write files |
 
 Keys of `gui.web`; commands are lists of `{id, params}` run through the application's object in the page:
 
@@ -396,7 +434,9 @@ The version in the browser (`gui.web`), for an application with a `<app>-web-<ve
 4. Try in a real browser: a person's change and undo, closing the page and cutting the network during a `command_batch`,
    files, export with and without the page, switching in both directions, the role `view`, a browser without WebGL.
 
-An application whose CLI cannot connect to the desktop program does not fit `gui` yet.
+An application whose CLI cannot connect to the desktop program fits only when it has an AI agent of its own that takes an
+OpenAI-compatible service (`gui.agent`). Its document needs a counterpart of `investigation.mjs`, which knows the tools of Craft
+Anything.
 
 A plugin with its own `server.mjs` (SolidCraft, BlenderCraft) puts the value of `gui` into `<plugin>/gui.json`; `sync.mjs`
 then writes only `gui/`. By hand:
@@ -404,7 +444,7 @@ then writes only `gui/`. By hand:
 - `Dockerfile`: install the desktop program, run `gui/install.sh` as root, copy `gui/` and `gui.json`, `npm ci --prefix gui
   --omit=dev`, `EXPOSE` the port (see the `gui:begin` blocks in `Dockerfile.in`); with `web` also the files of the web version in
   `/usr/share/craft-web`, wasm and scripts compressed with gzip (the `web:begin` block);
-- `server.mjs`: `createWindow({ gui, name, cli, workDir, idleMs, env, host: { startBackend, resolveInWork, namesFile, log } })`, before the
+- `server.mjs`: `createWindow({ gui, name, cli, workDir, idleMs, env, host: { startBackend, resolveInWork, namesFile, isHidden, log } })`, before the
   server starts any process (it takes the token out of `env`), then `adopt(session)` right after a session got its `backend` (`{ client, transport }`), `handleHttp(req, res, pathname)`
   before the MCP route (it answers the three calls of the contract), `touch()` before sessions are closed as idle or evicted, and `shutdown()` on SIGTERM (see the
   `gui:begin` blocks in `craft-common/server.mjs`). Pass `_meta` of a tool result on to the client, and write files that
@@ -439,7 +479,7 @@ plugins without `gui`; a change inside them, or in `gui/`, changes only the file
 `web:begin` and `web:end` in `Dockerfile.in` and `gui.web`.
 
 The bridge tests run `server.mjs` against a fake CLI (`test/fake-cli.mjs`) and a fake `lame` (`test/fake-lame.mjs`), the
-window tests against a fake desktop (`test/fake-desktop.mjs`; `test/tabs.test.mjs` with an engine for `autosave`, `test/inline.test.mjs` with one for tabs, a command line and projects as bytes), those of the version in the browser against a fake page
+window tests against a fake desktop (`test/fake-desktop.mjs`; `test/tabs.test.mjs` with an engine for `autosave`, `test/inline.test.mjs` with one for tabs, a command line and projects as bytes, `test/agent.test.mjs` with one behind an AI agent), those of the version in the browser against a fake page
 (`test/fake-page.mjs`). `test/desktop.test.mjs` needs real programs and skips what is missing: Xvnc, openbox, zenity, xev,
 xdotool, xprop and xwininfo for the file dialog and the connections, Chromium (`CHROME`) for `web/cloud.js`. `test/` is not copied into the
 plugins:
@@ -447,5 +487,5 @@ plugins:
 ```bash
 npm ci --prefix craft-common
 npm ci --prefix craft-common/gui
-node --test craft-common/test/bridge.test.mjs craft-common/test/window.test.mjs craft-common/test/tabs.test.mjs craft-common/test/browser.test.mjs craft-common/test/inline.test.mjs craft-common/test/desktop.test.mjs
+node --test craft-common/test/bridge.test.mjs craft-common/test/window.test.mjs craft-common/test/tabs.test.mjs craft-common/test/browser.test.mjs craft-common/test/inline.test.mjs craft-common/test/agent.test.mjs craft-common/test/desktop.test.mjs
 ```

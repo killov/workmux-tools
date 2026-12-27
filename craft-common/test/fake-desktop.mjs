@@ -4,7 +4,9 @@
 //   fakecraft --control <port> …               the desktop app; a person's steps come as JSON lines on $HOME/person. With a
 //                                              real display "main window" shows one (desktop.test.mjs)
 //   Xvnc, openbox, pulseaudio, parec           just enough to be started, connected to and stopped
+//   xdotool                                    types into the agent of the desktop app
 //   fakecraft-cli convert <from> <to>          a document in the format of the other extension
+// With --agent the app has no control port but an agent (fake-agent-engine.mjs), and the CLI the same engine.
 // With --tabs both have the engine of fake-tabs-engine.mjs, with --inline that of fake-inline-engine.mjs and the token in a file. The CLI talks to the app like FilmCraft's: {id, token, method, params} -> {id, ok, result | error}, one line each.
 
 import { spawn } from "node:child_process";
@@ -13,6 +15,7 @@ import net from "node:net";
 import path from "node:path";
 import { createInterface } from "node:readline";
 
+import { AGENT_TOOLS, Agent, AgentEngine } from "./fake-agent-engine.mjs";
 import { Engine } from "./fake-engine.mjs";
 import { InlineEngine, decode, encode } from "./fake-inline-engine.mjs";
 import { TabsEngine } from "./fake-tabs-engine.mjs";
@@ -23,6 +26,7 @@ const option = (name) => (args.includes(name) ? args[args.indexOf(name) + 1] : u
 
 function newEngine(inWindow) {
   if (args.includes("--inline")) return new InlineEngine(inWindow);
+  if (args.includes("--agent")) return new AgentEngine();
   return args.includes("--tabs") ? new TabsEngine({ inWindow, root: option("--automation-write-root") }) : new Engine(inWindow);
 }
 const tokenFile = (port) => path.join(process.env.XDG_RUNTIME_DIR, `fakecraft-control-${port}.token`);
@@ -67,7 +71,7 @@ async function cli() {
     run = (name, params) => engine.run(name, params);
   }
   const server = new Server({ name: "fakecraft", version: "0.0.0" }, { capabilities: { tools: {} } });
-  server.setRequestHandler(ListToolsRequestSchema, () => ({ tools: TOOLS.map((name) => ({ name, inputSchema: { type: "object", additionalProperties: true } })) }));
+  server.setRequestHandler(ListToolsRequestSchema, () => ({ tools: args.includes("--agent") ? AGENT_TOOLS : TOOLS.map((name) => ({ name, inputSchema: { type: "object", additionalProperties: true } })) }));
   server.setRequestHandler(CallToolRequestSchema, async (req) => {
     try {
       const { name, arguments: params } = req.params;
@@ -86,6 +90,7 @@ async function cli() {
 }
 
 function app() {
+  if (args.includes("--agent")) return agentApp();
   const engine = newEngine(true);
   const { HOME, FAKECRAFT_CONTROL_TOKEN = "of the application" } = process.env;
   if (args.includes("--inline")) fs.writeFileSync(tokenFile(option("--control")), FAKECRAFT_CONTROL_TOKEN);
@@ -114,6 +119,39 @@ function app() {
     .listen(person);
 }
 
+// A person's steps: a tool, or type, send, stop, again and deafen, which are the agent's.
+function agentApp() {
+  const { HOME } = process.env;
+  const { url } = JSON.parse(fs.readFileSync(path.join(HOME, "agent.json"), "utf8"));
+  const engine = new AgentEngine();
+  const agent = new Agent({ url, engine, log: path.join(HOME, "agent.log"), calls: path.join(HOME, "calls") });
+  const person = path.join(HOME, "person");
+  fs.rmSync(person, { force: true });
+  net
+    .createServer((socket) =>
+      createInterface({ input: socket }).on("line", async (line) => {
+        const { name, params } = JSON.parse(line);
+        const answer = ["type", "send", "stop", "again", "deafen"].includes(name) ? await agent[name](params) : await engine.run(name, params);
+        socket.write(`${JSON.stringify(answer ?? {})}\n`);
+      }),
+    )
+    .listen(person);
+}
+
+// `type` puts its text into the agent's box, `key Return` sends it; the main window is there once the app listens.
+async function xdotool() {
+  const person = path.join(process.env.HOME, "person");
+  const step = (name, params) =>
+    new Promise((resolve, reject) => {
+      const socket = net.connect(person, () => socket.write(`${JSON.stringify({ name, params })}\n`));
+      socket.on("error", reject).once("data", () => resolve(socket.destroy()));
+    });
+  if (args[0] === "getdisplaygeometry") console.log("1600 900");
+  else if (args[0] === "search") process.exitCode = fs.existsSync(person) ? console.log("1") : 1;
+  else if (args[0] === "type") await step("type", args.at(-1));
+  else if (args[1] === "Return") await step("send");
+}
+
 // The token of the window contract must stay in the plugin.
 if ("WORKMUX_UI_TOKEN" in process.env) {
   console.error(`WORKMUX_UI_TOKEN reached ${me}`);
@@ -126,6 +164,7 @@ if (args[0] === "--version") console.log("fakecraft-cli 0.0.0");
 else if (args[0] === "convert" && !process.env.WORKMUX_UI_TOKEN) fs.writeFileSync(args[2], encode(decode(fs.readFileSync(args[1])), path.extname(args[2])));
 else if (me === "fakecraft-cli") await cli();
 else if (me === "fakecraft") app();
+else if (me === "xdotool") await xdotool();
 else if (me === "Xvnc") {
   listen(option("-rfbunixpath"));
   fs.writeSync(3, "99\n");

@@ -6,7 +6,7 @@
 // WorkMux builds each plugin from its own folder only, so a Craft plugin carries its own copy of server.mjs,
 // meminfo.c, package.json and package-lock.json, and a Dockerfile rendered from Dockerfile.in with the values of its
 // craft.json. A craft.json with `gui` also gets the window: the marked blocks of server.mjs and Dockerfile.in
-// (blocks.mjs) and a copy of gui/, with `gui.web` also what runs the application in the browser. A plugin with a server.mjs of its own has a gui.json instead (the value of `gui`) and
+// (blocks.mjs) and a copy of gui/, with `gui.web` also what runs the application in the browser, with `gui.agent` what works through its own AI agent. A plugin with a server.mjs of its own has a gui.json instead (the value of `gui`) and
 // gets only the copy of gui/. Without <dir> every root folder with a craft.json or gui.json is synced. --check writes
 // nothing and exits 1 when a generated file differs from what this script would write.
 
@@ -59,6 +59,8 @@ const isPattern = (v) => {
 const isRelative = (v) => isText(v) && !v.startsWith("/") && !v.split("/").includes("..");
 // Files of gui/ that only a window with `gui.web` needs.
 const WEB_FILES = ["gui/browser.mjs", "gui/control.mjs", "gui/web/browser.js", "gui/web/frame.js"];
+// … and those for a window with `gui.agent`.
+const AGENT_FILES = ["gui/agent.mjs", "gui/investigation.mjs"];
 const WEB_COMMANDS = ["inspect", "saveCopy", "saveAs", "openAsNew", "markDirty"];
 const INLINE_COMMANDS = ["inspect", "read", "new", "close", "open", "saveAs", "openAsNew", "markDirty"];
 const isSteps = (v) => Array.isArray(v) && v.length > 0 && v.every((step) => isText(step?.id ?? step?.method) && (step.params === undefined || isObject(step.params)));
@@ -120,6 +122,23 @@ const GUI_KEYS = {
   blockedHosts: [(v) => v === undefined || isTextList(v), "must be a list of host names"],
   web: [(v) => v === undefined || isObject(v), "must be an object"],
 };
+// The keys of `gui` for an application whose own AI agent takes the calls (README, "Through the application's agent").
+const AGENT_KEYS = {
+  port: GUI_KEYS.port,
+  command: GUI_KEYS.command,
+  args: [isTextList, "must be a list of arguments"],
+  blockedHosts: GUI_KEYS.blockedHosts,
+  minSize: [(v) => v === undefined || (isObject(v) && [v.width, v.height].every((n) => Number.isInteger(n) && n > 0)), "must have width and height in pixels"],
+  agent: [(v) => isObject(v), "must be an object"],
+};
+const AGENT_VALUES = {
+  files: [(v) => isObject(v) && Object.entries(v).every(([name, text]) => isRelative(name) && isText(text)) && Object.values(v).some((text) => text.includes("{url}")), "must map files in HOME to their text, one of them with {url}"],
+  chat: [(v) => isObject(v) && [v.x, v.fromBottom].every((n) => Number.isInteger(n) && n > 0), "must have x and fromBottom, the pixels from the left and from the bottom to the box for messages"],
+  front: [(v) => Array.isArray(v) && v.every((step) => isTextList(step) && ["key", "type"].includes(step[0])), 'must be a list of ["key", <name>] and ["type", <text>], which show that box from anywhere in the application'],
+  log: [isRelative, "must be the application's log, a file in HOME"],
+  turnOver: [isPattern, "must be a regular expression for the line in the log that ends a turn of the agent"],
+  outputs: [isTextList, "must be a list of the tools that write files"],
+};
 
 function keyProblems(name, value, keys, gui) {
   const problems = Object.entries(keys).filter(([key, [valid]]) => !valid(value[key], value, gui)).map(([key, [, message]]) => `${name}.${key} ${message}`);
@@ -128,6 +147,7 @@ function keyProblems(name, value, keys, gui) {
 
 function guiProblems(gui) {
   if (!isObject(gui)) return ["gui must be an object"];
+  if ("agent" in gui) return [...keyProblems("gui", gui, AGENT_KEYS), ...(isObject(gui.agent) ? keyProblems("gui.agent", gui.agent, AGENT_VALUES) : [])];
   return [...keyProblems("gui", gui, GUI_KEYS), ...(isObject(gui.web) ? keyProblems("gui.web", gui.web, WEB_KEYS, gui) : [])];
 }
 
@@ -179,7 +199,7 @@ function guiFiles(gui) {
     .readdirSync(path.join(COMMON, "gui"), { recursive: true, withFileTypes: true })
     .filter((e) => e.isFile())
     .map((e) => path.relative(COMMON, path.join(e.parentPath, e.name)))
-    .filter((name) => !name.split(path.sep).includes("node_modules") && (gui.web || !WEB_FILES.includes(name)));
+    .filter((name) => !name.split(path.sep).includes("node_modules") && (gui.web || !WEB_FILES.includes(name)) && (gui.agent || !AGENT_FILES.includes(name)));
   return Object.fromEntries(names.map((name) => [name, (/\.m?js$/.test(name) ? codeHeader(name) : "") + read(name)]));
 }
 
@@ -204,7 +224,7 @@ function render(craft) {
     VERSION: craft.version,
     SHA256_X86_64: craft.sha256.x86_64,
     SHA256_AARCH64: craft.sha256.aarch64,
-    APT_PACKAGES: ["tini", ...craft.aptPackages].join(" "),
+    APT_PACKAGES: ["tini", ...(gui?.agent ? ["xdotool"] : []), ...craft.aptPackages].join(" "),
     ...(gui && { GUI_PORT: gui.port }),
     ...(gui?.web && { WEB_SHA256: gui.web.sha256 }),
   };

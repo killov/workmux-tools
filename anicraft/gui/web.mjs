@@ -141,7 +141,7 @@ export async function startWeb({ port, contract, name, log, window, appDir }) {
   function vnc(ws, visitor) {
     const socketPath = window.vncSocket();
     if (!socketPath) return ws.close(1013, "the window is not open");
-    const filter = new InputFilter({ readOnly: visitor.readOnly, onInput: window.personInput });
+    const filter = new InputFilter({ readOnly: visitor.readOnly, onInput: window.personInput, minSize: window.minSize });
     const input = new Transform({
       transform(chunk, _encoding, done) {
         try {

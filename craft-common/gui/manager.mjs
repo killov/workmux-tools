@@ -8,8 +8,11 @@
 // headless engine stays (browser.mjs), and the cloud version described above (desktop.mjs). The person at the page
 // switches between them; the document moves along.
 //
+// With `gui.agent` the calls get into the application through its own AI agent, and the session's headless engine stays
+// next to the window with the same document (agent.mjs).
+//
 // The host (the plugin's server.mjs) gives `startBackend()` for a headless engine, `resolveInWork()`, `namesFile()` (does
-// a call name a file in its arguments?) and `log()`, and
+// a call name a file in its arguments?), `isHidden()` (is a tool not for the agent?) and `log()`, and
 // calls adopt() for every new session, handleHttp() for the contract's calls and touch() before it looks for idle sessions.
 // What differs per application comes from the `gui` key of craft.json (or from gui.json), see craft-common/README.md.
 
@@ -31,17 +34,23 @@ const COPY_AFTER_MS = 2_000; // copy of the document once the person or the agen
 const COPY_EVERY_MS = 10_000; // … and at least this often while they do not
 const SWITCH_IDLE_MS = 10_000; // the window's session must be quiet this long before the window moves to another one
 const PERSON_STEP_MS = 2_000; // what a person starts with a click, such as opening a project, shows up within this long
+const LOOK_EVERY_MS = 30_000; // with gui.agent a look at the person's changes shows in the window, so it comes less often
 const PERSON_ACTIVE_MS = 5 * 60_000; // after the last input the window stays with its session this long
 
 const delay = (ms) => new Promise((r) => setTimeout(r, ms));
 const textResult = (text) => ({ content: [{ type: "text", text }], isError: true });
 
-export function createWindow({ gui, name, cli, workDir, idleMs, env, host }) {
+// What the rest expects of an application whose document agent.mjs moves.
+const AGENT_GUI = { extension: "json", calls: {}, sameDocument: [], untouchedRevision: 0, openCommands: [], discardCommands: [] };
+
+export function createWindow({ gui: settings, name, cli, workDir, idleMs, env, host }) {
   const { log } = host;
+  const gui = settings.agent ? { ...AGENT_GUI, ...settings } : settings;
+  const agent = gui.agent && import("./agent.mjs");
   const contract = loadContract(env, { web: Boolean(gui.web) });
   const stateDir = env.CRAFT_GUI_DIR || path.join(os.homedir(), ".craft-window");
-  const documents = createDocuments({ gui, stateDir, workDir, host });
-  const { hasTabs, ask, callTool, inspect, capture, discard, isBlank, isKept, startWith, undoSwap, show, openIn, headlessWith, keepInWork, keepTabs, keepOtherTabs, keepCrashCopies } = documents;
+  const documents = createDocuments({ gui, stateDir, workDir, host, agent });
+  const { hasTabs, ask, callTool, inspect, capture, discard, isBlank, isKept, startWith, undoSwap, show, openIn, headlessWith, keptFile, keepInWork, keepTabs, keepOtherTabs, keepCrashCopies } = documents;
   const commands = createCommands({ gui, ask: (backend, params) => callTool(backend, "the list of commands", params) });
   const files = createFiles({ workDir, log });
   const written = new Map(); // file -> digest of what the version in the browser wrote into it last
@@ -225,6 +234,7 @@ export function createWindow({ gui, name, cli, workDir, idleMs, env, host }) {
         if (state.path) files.savedForPerson(state.path, start);
       }
     }
+    if (gui.agent && !inWindow && !result.isError) await (await agent).noteCall(link.backend, request.params);
     noteOutputs(result);
     if (win && win.sess !== sess) scheduleMove();
     const answer = { ...result };
@@ -286,9 +296,11 @@ export function createWindow({ gui, name, cli, workDir, idleMs, env, host }) {
   async function refusal(w, link, params) {
     const dialog = await openDialog(w);
     if (dialog) return dialogText(dialog);
+    const isAlone = () => ![...link.calls].some((c) => c.sent);
+    if (isAlone() && w.backend.isAhead?.(PERSON_STEP_MS)) await w.backend.sync();
     const state = await inspect(w.backend);
     // Once a parallel call is on its way, a new version can be the agent's own.
-    if (![...link.calls].some((c) => c.sent)) {
+    if (isAlone()) {
       if (isNew(link, state)) {
         w.personTouched = true;
         changedByPerson(link, state);
@@ -407,6 +419,10 @@ export function createWindow({ gui, name, cli, workDir, idleMs, env, host }) {
     w.copying = true;
     const taken = Date.now();
     try {
+      if (w.backend.isAhead?.(PERSON_STEP_MS) && w.backend.isListening()) {
+        if (w.backend.age() < LOOK_EVERY_MS) return scheduleCopy(w);
+        await w.backend.sync();
+      }
       const state = await inspect(w.backend);
       // Every tab is closed: the last copy stays until there is something new to copy.
       if (state.none) return;
@@ -503,6 +519,7 @@ export function createWindow({ gui, name, cli, workDir, idleMs, env, host }) {
     const w = { version: "cloud", desktop, backend: null, sess, last: null, lastInput: 0, lastViewer: Date.now(), personTouched: false, personUnsaved: false, dead: false, closing: false, captured: false, endedBy: "" };
     let release = null;
     let doc = null;
+    let machine = null;
     try {
       if (sess) {
         release = await quiet(sess.link, () => wanted && !stopped && sessions.has(sess));
@@ -510,16 +527,24 @@ export function createWindow({ gui, name, cli, workDir, idleMs, env, host }) {
         doc = await capture(sess.link.backend, false);
       } else if (orphan) doc = await capture(orphan, false);
       else doc = { path: null, name: "", revision: 0, file: null, untouched: true, saved: false, dirty: false };
-      await desktop.start(startWith(doc));
-      w.backend = await startBridge(desktop);
-      Object.assign(w.backend, { inWindow: true, control: (method, params) => desktop.control(method, params) });
       const notes = [];
-      if (!gui.recovery) {
+      if (gui.agent) {
+        machine = sess?.link.backend ?? (await host.startBackend());
+        const onNote = (text) => (w.sess?.link.notes ?? notes).push(text);
+        w.backend = await (await agent).startAgent({ gui, name, desktop, machine, host, workDir, onNote, lastInput: () => w.lastInput });
+      } else {
+        await desktop.start(startWith(doc));
+        w.backend = await startBridge(desktop);
+        Object.assign(w.backend, { inWindow: true, control: (method, params) => desktop.control(method, params) });
+      }
+      if (!gui.recovery && !gui.agent) {
         await opened(w.backend, { untouched: true });
         notes.push(...(await show(w.backend, doc)));
       }
       await commands.learn(w.backend);
       const shown = await opened(w.backend, doc);
+      // The machine ended with its session.
+      if (machine && sess && !sessions.has(sess)) throw new Error("the session ended");
       w.last = { ...doc, time: Date.now() };
       desktop.onexit = (reason) => lost(w, reason);
       w.backend.client.onclose = () => lost(w, "the bridge to the window ended");
@@ -543,6 +568,8 @@ export function createWindow({ gui, name, cli, workDir, idleMs, env, host }) {
       if (!sessionEnded) wanted = false;
       discard(doc);
       if (w.backend) await retire(w.backend);
+      if (machine && !sess) await retire(machine);
+      else if (machine && !sessionEnded) use(sess, machine);
       await desktop.stop();
       // The end of the session is no failure of the window: the loop opens it with another one, or empty.
       if (sessionEnded) return;
@@ -693,7 +720,7 @@ export function createWindow({ gui, name, cli, workDir, idleMs, env, host }) {
     know(sess.link, shown);
     w.personTouched ||= sess.link.personUnsaved;
     await keepHeadlessTabs(headless, w.last, sess.link);
-    await retire(headless);
+    if (w.backend.machine !== headless) await retire(headless);
   }
 
   async function closeWindow() {
@@ -713,6 +740,7 @@ export function createWindow({ gui, name, cli, workDir, idleMs, env, host }) {
       let doc = null;
       for (let tries = 3; !doc; tries--) {
         try {
+          await w.backend.sync?.({ names: true });
           doc = await capture(w.backend, true);
         } catch (err) {
           log(`cannot take the project from the window: ${err.message}`);
@@ -758,6 +786,7 @@ export function createWindow({ gui, name, cli, workDir, idleMs, env, host }) {
     const { sess } = w;
     const personUnsaved = w.personTouched && !doc.saved && !doc.untouched;
     await files.personLeft();
+    if (gui.agent) return handOverMachine(w);
     if (sess) {
       try {
         const { backend, notes } = await headlessWith(doc);
@@ -779,6 +808,25 @@ export function createWindow({ gui, name, cli, workDir, idleMs, env, host }) {
     const file = keepInWork(doc);
     if (personUnsaved) files.savedForPerson(file, start);
     log(`the window had unsaved work and no session, kept as ${file}`);
+  }
+
+  // The machine next to the window goes on under the session.
+  async function handOverMachine(w) {
+    const { sess } = w;
+    const machine = w.backend.release();
+    if (!machine) {
+      // It ended with the window: the session ends as with an engine that ends by itself.
+      w.sess = null;
+      return sess?.link.client.onclose?.();
+    }
+    if (sess && sessions.has(sess)) return use(sess, machine);
+    const state = await inspect(machine);
+    if (!isBlank(machine, state)) {
+      const file = keptFile(state);
+      await (await agent).save(machine, file);
+      log(`the window had work and no session, kept as ${file}`);
+    }
+    await retire(machine);
   }
 
   // `doc` is the document of the window that already has its place.
@@ -818,6 +866,7 @@ export function createWindow({ gui, name, cli, workDir, idleMs, env, host }) {
     w.dead = true;
     // Before the project is back headless: an open that arrives meanwhile starts the application again.
     wanted = false;
+    w.backend.abort?.();
     // From now on calls wait for the headless engine.
     w.release = w.sess ? closeGate(w.sess.link) : () => {};
     w.recovered = new Promise((resolve) => (w.isRecovered = resolve));
@@ -903,6 +952,7 @@ export function createWindow({ gui, name, cli, workDir, idleMs, env, host }) {
     setStatus("opening", "Switching to the project the agent works on now.");
     try {
       w.closing = true;
+      await w.backend.sync?.({ names: true });
       await leaveWith(w, await capture(w.backend, true));
     } catch (err) {
       return lost(w, `the window does not answer: ${err.message}`);
@@ -964,6 +1014,8 @@ export function createWindow({ gui, name, cli, workDir, idleMs, env, host }) {
     /** The version in the browser while it is open. */
     browser: () => win?.browser ?? null,
     personInput,
+    /** The application cannot be used in a smaller desktop. */
+    minSize: gui.minSize,
     /** Keeps the window's session from looking idle to the host. */
     touch() {
       if (win?.sess) win.sess.lastSeen = Date.now();

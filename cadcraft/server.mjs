@@ -487,7 +487,8 @@ function namesFile(value, key = null) {
 }
 
 // The window people open from WorkMux (gui/): it swaps the engine under a session while the session goes on.
-const appWindow = createWindow({ gui: CRAFT.gui, name: APP_NAME, cli: CRAFT_CLI, workDir: WORK_DIR, idleMs: SESSION_IDLE_MS, env, host: { startBackend, resolveInWork, namesFile, log } });
+const isHidden = (tool) => HIDDEN_TOOLS.some((re) => re.test(tool));
+const appWindow = createWindow({ gui: CRAFT.gui, name: APP_NAME, cli: CRAFT_CLI, workDir: WORK_DIR, idleMs: SESSION_IDLE_MS, env, host: { startBackend, resolveInWork, namesFile, isHidden, log } });
 
 async function closeSession(id, reason) {
   const sess = sessions.get(id);

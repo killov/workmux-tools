@@ -7,7 +7,7 @@ applications ([source](https://github.com/storytold/craft-anything)). This plugi
 tools as `craft-anything__<tool>`.
 
 The plugin is built from the shared Craft base in [`craft-common/`](../craft-common/): `server.mjs`, `meminfo.c`,
-`package.json`, `package-lock.json` and `Dockerfile` here are generated — edit `craft.json` or `craft-common/` and run
+`package.json`, `package-lock.json`, `Dockerfile` and `gui/` here are generated — edit `craft.json` or `craft-common/` and run
 `node craft-common/sync.mjs` instead.
 
 ## What a bot can do
@@ -81,13 +81,87 @@ Typical session ("what does this program do? send me a report"):
 Deep mode reads the target's code: use the plugin only for files the user may analyse (upstream: private use,
 interoperability, security research).
 
+## The window
+
+People can open Craft Anything from WorkMux while the bot works: the desktop app runs on the machine and the page shows its
+picture. Both work on the same investigation. The person sees the bot's steps live in the Agent panel, the bot is told when
+the person changed something, and after closing the bot goes on without a window.
+
+There is **no version in the person's browser**. The release has a web build, but it is a viewer that says what a file is:
+it has neither the analysis tools nor an interface through which a page or a bot could drive it (checked in 0.6.1 and
+0.7.0 on 2026-12-27).
+
+The app has no control port either. Its own AI agent can call every tool, so the plugin stands in for the model of that
+agent (`AI · WorkMux`) and hands it the bot's calls; see
+[`craft-common/`](../craft-common/README.md#through-the-applications-agent). No AI service is involved, and "about $0.00" in
+the title bar is true.
+
+- **The investigation moves along** in both directions: open targets, evidence with its ids, open questions, brief, plan,
+  hypotheses, findings, handoff, names, comments, bookmarks and the cursor.
+- **What the bot gets** is the same as without a window, also where the app's agent shortens a long result: the headless
+  engine of the session stays next to the window and does every call too, except the ones that write files.
+- **Files are in `/work`.** The file dialogs of the app start there; reports and exports are written on the machine, once.
+- **Closing the page or losing the connection** stops nothing: the app goes on, every step of the bot happens once, and the
+  page shows the current state on return.
+- **A person's change** is what they opened, recorded, renamed or closed. Browsing the lists in the side panel is none. The bot is told
+  with its next call.
+- **Writing to the bot.** Press Stop, type the message and send it: the bot gets it with its next call and answers in its
+  chat. While the bot has nothing to do, the panel shows three moving dots.
+- **A role that only allows watching** sees everything; its mouse, keys and clipboard are dropped on the server. Without the
+  token of WorkMux the port answers 401.
+
+### Limits
+
+- **The bot works through the Agent panel.** After Stop its next call brings the panel to the front and starts the agent again;
+  what the person had open in the Result tab is replaced by the session status. When the person chose another AI there, the
+  call fails after about 15 s with a message and nothing is done.
+- When Craft Anything asks again and lacks the result of a step, the bot is told that the outcome is not known. The step is
+  not repeated.
+- A look at the person's changes shows up in the Agent panel as a few steps of its own (session, notes, cursor, evidence).
+  It comes only after input of the person: with the bot's next call, at most every 30 s otherwise, and at closing.
+- **Names and bookmarks** a person gives (Ctrl+K, "Name an address") come to the bot with a call that shows them, or when the
+  window closes. **Comments** a person writes through Ctrl+K cannot be listed by the app and are lost when the window closes.
+- Changes a person makes to notes longer than 16 KB (all of brief, plan, hypotheses and findings together) stay in the
+  window; the agent shortens them.
+- The projects of the app ("Make my own version", rebuilding, capturing a website, Frida) need a coding agent, a browser or a
+  device, which the container does not have. The plugin does not hide them.
+- The settings of the app are written anew each time the window opens.
+- When the app crashes or the person quits it, the bot goes on in the engine next to it with everything up to its last
+  finished call; changes of the person from the last seconds can be missing.
+- A window without a session that is closed with work in it leaves `/work/investigation-window-<time>.json`: an evidence
+  bundle (`core_evidence_import`) with the notes under `workmux`.
+- The app cannot reach `api.github.com` and `github.com`: the pinned version stays.
+- **On a phone** (tried at 390×844 and 844×390 with touch in Chromium's emulation): opening a function with a finger works. The
+  app has no layout for narrow screens, so the desktop is at least 1000 pixels wide and shown smaller: upright everything is
+  visible but the text is tiny, on its side it is readable. A real phone was **not verified**.
+
+### Measured
+
+On 2026-12-27 on amd64, no GPU, on a busy shared machine, window 1600×900:
+
+| | Version 1.0.1 | 1.1.0, window closed | 1.1.0, window open |
+| --- | --- | --- | --- |
+| Files in the image | 294 MB | 1227 MB | |
+| Engine and app, program of 0.15 MB | | 0.03 GB | 0.3 GB |
+| Engine and app, program of 35 MB | | 0.3 GB | 0.8 GB |
+| CPU, idle | | 0.0 cores | 0.7 cores |
+| A short call | | 0.01 s | 0.2–0.3 s |
+
+- The window has an engine of its own, so the manifest asks for 4 GB instead of 2 GB.
+- The app draws the moving dots all the time while the bot has nothing to do. That is the 0.7 cores; WorkMux closes a window
+  nobody watches after 3 minutes.
+- Opening took 1.4–4 s, closing up to 1 s.
+- The image grew by the desktop app (104 MB), Mesa with LLVM for drawing without a GPU and the libraries of `zenity`, which
+  shows the file dialogs.
+- **Not verified:** arm64 (only the checksum of the package) and a GPU.
+
 ## Version
 
 Craft Anything **0.6.1**, pinned in `craft.json` with the SHA-256 of the release `.deb` (amd64 and arm64); the
-generated `Dockerfile` carries them as `ARG` defaults. Only `craft-anything-cli` and its licence files are extracted
-from the package; the desktop app is not installed. To update, change `version` and both checksums in `craft.json`
+generated `Dockerfile` carries them as `ARG` defaults. `craft-anything-cli`, the desktop app for the window and the licence
+files are extracted from the package. To update, change `version` and both checksums in `craft.json`
 from the release's `SHA256SUMS.txt` (no `-rc` releases), run `node craft-common/sync.mjs` and check `tools/list` against
-`hideTools`.
+`hideTools`. Then open the window: the configuration files and the steps in `gui.agent` depend on the version.
 
 ## Environment
 

@@ -132,8 +132,16 @@ export const INLINE = {
   },
 };
 
+// An application that takes calls only through its own agent (fake-agent-engine.mjs).
+export const AGENT = {
+  port: 8081,
+  command: "fakecraft",
+  args: ["--agent"],
+  agent: { files: { "agent.json": '{"url": "{url}"}' }, chat: { x: 380, fromBottom: 100 }, front: [["key", "Escape"]], log: "agent.log", turnOver: "^turn over$", outputs: ["core_evidence_export", "core_report_write"] },
+};
+
 // The arguments that give the fake CLI the engine of another application than GUI's.
-const ENGINE_ARGS = new Map([[TABS, ["--tabs"]], [INLINE, ["--inline"]]]);
+const ENGINE_ARGS = new Map([[TABS, ["--tabs"]], [INLINE, ["--inline"]], [AGENT, ["--agent"]]]);
 
 // The version in the browser, for plugins started with `web: WEB`.
 export const WEB = {
@@ -187,7 +195,7 @@ export async function startPlugin({ prepare, env = {}, gui = GUI, web = gui.web 
   fs.symlinkSync(path.join(COMMON, "gui"), path.join(dir, "gui"));
   fs.writeFileSync(path.join(dir, "craft.json"), JSON.stringify({ app: "fakecraft", name: "FakeCraft", hideTools: ["^ui$"], callTimeoutMs: 10_000, mcpArgs: ENGINE_ARGS.get(gui) ?? [], gui: { ...gui, web } }));
   for (const d of ["bin", "work", "state"]) fs.mkdirSync(path.join(dir, d));
-  for (const name of ["fakecraft-cli", "fakecraft", "Xvnc", "openbox", "pulseaudio", "parec"]) fs.symlinkSync(FAKE, path.join(dir, "bin", name));
+  for (const name of ["fakecraft-cli", "fakecraft", "Xvnc", "openbox", "pulseaudio", "parec", "xdotool"]) fs.symlinkSync(FAKE, path.join(dir, "bin", name));
   // The window looks for a process of this name.
   fs.copyFileSync("/bin/sleep", path.join(dir, "bin", "zenity"));
   fs.chmodSync(path.join(dir, "bin", "zenity"), 0o755);

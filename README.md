@@ -36,7 +36,7 @@ workmux-tools/
 ├── anicraft/                AniCraft — 2D vector animation with a window for people (ArtCraft), built from craft-common/
 ├── texturecraft/            TextureCraft — 3D texture painting (ArtCraft), built from craft-common/
 ├── materialcraft/           MaterialCraft — procedural PBR materials (ArtCraft), built from craft-common/
-├── craft-anything/          Craft Anything — study how software works (ArtCraft, early alpha), built from craft-common/
+├── craft-anything/          Craft Anything — study how software works, with a window for people (ArtCraft, early alpha), built from craft-common/
 ├── designcraft/             DesignCraft — page layout and publishing (ArtCraft), built from craft-common/
 ├── craft-common/            shared base of the ArtCraft plugins (not a plugin): server, Dockerfile template, window, sync.mjs
 └── <your-plugin>/ ...
@@ -65,7 +65,7 @@ workmux-tools/
 | [`anicraft`](anicraft/) | [AniCraft](https://getartcraft.com/apps/anicraft) 2D vector animation (ArtCraft): draw, symbols, motion and shape tweens, import SVG/PNG/sound, export GIF/MP4/WebM/Lottie/SVG; people can open its window, streamed from the machine, and edit along |
 | [`texturecraft`](texturecraft/) | [TextureCraft](https://getartcraft.com/apps/texturecraft) 3D texture painting (ArtCraft): import GLB/FBX/OBJ/USD, smart materials, paint, bake mesh maps, render previews, export PNG texture sets and textured GLB/USDZ |
 | [`materialcraft`](materialcraft/) | [MaterialCraft](https://getartcraft.com/apps/materialcraft) procedural materials (ArtCraft): node graphs, open SBS/.mcraft, cook PBR maps, export PNG/EXR/TGA maps, .mcmat |
-| [`craft-anything`](craft-anything/) | [Craft Anything](https://getartcraft.com/apps/craft-anything) reverse engineering (ArtCraft, early alpha): open programs, APK/IPA/JAR/.NET/Electron and other files, triage, functions, strings, pseudo-C, evidence-backed report as Markdown/HTML |
+| [`craft-anything`](craft-anything/) | [Craft Anything](https://getartcraft.com/apps/craft-anything) reverse engineering (ArtCraft, early alpha): open programs, APK/IPA/JAR/.NET/Electron and other files, triage, functions, strings, pseudo-C, evidence-backed report as Markdown/HTML; people can open its window, streamed from the machine, and study along |
 | [`designcraft`](designcraft/) | [DesignCraft](https://getartcraft.com/apps/designcraft) page layout and publishing (ArtCraft): new documents from presets or IDML/INDD, text frames with columns and styles, place images, PDF pages, Word text and Excel tables, export PDF (PDF/X-4, X-1a)/PNG/JPEG/IDML/EPUB |
 
 ## Add a plugin to WorkMux
@@ -172,7 +172,7 @@ themselves. The manifest declares it with `"ui": { "port": 8081, "path": "/" }`:
   plugin works as if it had none, and the MCP sessions go on through both;
 - `x-workmux-ui-role` says who may work (`control`) and who only watches (`view`).
 
-[`filmcraft/`](filmcraft/), [`cadcraft/`](cadcraft/) and [`anicraft/`](anicraft/) (streamed only) are the examples; [`craft-common/`](craft-common/README.md#the-window) has the shared base.
+[`filmcraft/`](filmcraft/), [`cadcraft/`](cadcraft/), [`anicraft/`](anicraft/) (streamed only) and [`craft-anything/`](craft-anything/) (streamed, through the application's own AI agent) are the examples; [`craft-common/`](craft-common/README.md#the-window) has the shared base.
 
 [`solidcraft/`](solidcraft/) is a complete example: a Node 22 server (`@modelcontextprotocol/sdk`) that wraps a
 stdio MCP server, confines paths to `/work` and turns inline images into files. [`gws/`](gws/) shows how to wrap a

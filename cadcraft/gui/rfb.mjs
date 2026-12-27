@@ -34,17 +34,33 @@ function messageLength(buf) {
   }
 }
 
+// A desktop smaller than `min` becomes larger in the same proportions; the page scales the picture down. The message has
+// the size twice: of the desktop, and of its only screen.
+function atLeast(min, message) {
+  const [width, height] = [message.readUInt16BE(2), message.readUInt16BE(4)];
+  const scale = Math.max(min.width / width, min.height / height);
+  if (!(scale > 1 && Number.isFinite(scale)) || message[6] !== 1) return message;
+  const larger = Buffer.from(message);
+  for (const at of [2, 16]) {
+    larger.writeUInt16BE(Math.min(0xffff, Math.round(width * scale)), at);
+    larger.writeUInt16BE(Math.min(0xffff, Math.round(height * scale)), at + 2);
+  }
+  return larger;
+}
+
 const INPUT = new Set([KEY_EVENT, POINTER_EVENT, CLIENT_CUT_TEXT, SET_DESKTOP_SIZE, QEMU_EVENT]);
 
 export class InputFilter {
   #readOnly;
   #onInput;
+  #minSize;
   #handshake = [...HANDSHAKE];
   #rest = Buffer.alloc(0);
 
-  constructor({ readOnly, onInput }) {
+  constructor({ readOnly, onInput, minSize }) {
     this.#readOnly = readOnly;
     this.#onInput = onInput;
+    this.#minSize = minSize;
   }
 
   /** The bytes of `chunk` (and of what an earlier chunk left incomplete) to pass to the server; throws on an unknown message. */
@@ -67,6 +83,10 @@ export class InputFilter {
         if (this.#readOnly) continue;
         // Moving the mouse without a button is not work; the clipboard and the desktop size follow the browser by themselves.
         if (message[0] === POINTER_EVENT ? message[1] !== 0 : message[0] === KEY_EVENT || message[0] === QEMU_EVENT) this.#onInput();
+        if (this.#minSize && message[0] === SET_DESKTOP_SIZE) {
+          out.push(atLeast(this.#minSize, message));
+          continue;
+        }
       }
       out.push(message);
     }

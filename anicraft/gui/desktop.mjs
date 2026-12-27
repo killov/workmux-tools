@@ -2,7 +2,7 @@
 // The processes of one open window: X server with VNC, window manager, sound server and the desktop application with
 // its control port. Everything runs as the plugin's user, listens on unix sockets or on loopback and ends with stop().
 
-import { spawn } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import fs from "node:fs";
 import http from "node:http";
@@ -10,14 +10,18 @@ import net from "node:net";
 import path from "node:path";
 import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
+import { promisify } from "node:util";
 
 const CONF = path.join(path.dirname(fileURLToPath(import.meta.url)), "conf");
 const START_TIMEOUT_MS = 30_000;
 const SOUND_TIMEOUT_MS = 5_000;
 const CONTROL_TIMEOUT_MS = 20_000;
+const X11_TIMEOUT_MS = 10_000;
+const STEP_MS = 200; // the application draws what a key opened before the next one
 const SINK = "window";
 
 const delay = (ms) => new Promise((r) => setTimeout(r, ms));
+const execFileAsync = promisify(execFile);
 
 function merge(target, extra) {
   for (const [key, value] of Object.entries(extra)) {
@@ -43,6 +47,15 @@ function writeSettings(home, settings) {
   const gtk = path.join(home, ".config", "glib-2.0", "settings", "keyfile");
   fs.mkdirSync(path.dirname(gtk), { recursive: true });
   fs.copyFileSync(path.join(CONF, "gtk-settings.ini"), gtk);
+}
+
+// Setting files in the application's own formats, with `values` for "{key}". They are written anew at every start.
+function writeFiles(home, files, values) {
+  for (const [name, text] of Object.entries(files)) {
+    const file = path.join(home, name);
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, text.replace(/\{(\w+)\}/g, (whole, key) => values[key] ?? whole), { mode: 0o600 });
+  }
 }
 
 function freePort() {
@@ -120,12 +133,16 @@ export class Desktop {
     }
   }
 
-  /** Starts the display and the application with `appArgs`; resolves when its control port answers. */
-  async start(appArgs) {
+  /**
+   * Starts the display and the application with `appArgs`; resolves when its control port answers, with `gui.agent`, whose
+   * files get `values`, when its window is there.
+   */
+  async start(appArgs, values = {}) {
     const { gui } = this;
     fs.rmSync(this.runDir, { recursive: true, force: true });
     fs.mkdirSync(this.runDir, { recursive: true, mode: 0o700 });
     writeSettings(this.home, gui.settings ?? {});
+    if (gui.agent) writeFiles(this.home, gui.agent.files, values);
     this.port = await freePort();
     // An application without `tokenEnv` makes its own and leaves it for the bridge in XDG_RUNTIME_DIR.
     this.token = randomBytes(32).toString("hex");
@@ -171,8 +188,8 @@ export class Desktop {
     });
 
     const args = [...gui.args, ...appArgs].map((a) => a.replace("{port}", this.port));
-    this.app = this.#spawn(gui.command, gui.command, args, { ...this.env, ...(gui.bridge.tokenEnv && { [gui.bridge.tokenEnv]: this.token }) });
-    await this.#until(this.app, () => canConnect({ port: this.port, host: "127.0.0.1" }));
+    this.app = this.#spawn(gui.command, gui.command, args, { ...this.env, ...(gui.bridge?.tokenEnv && { [gui.bridge.tokenEnv]: this.token }) });
+    await this.#until(this.app, () => (gui.agent ? this.#x11("search", "--onlyvisible", "--pid", this.app.pid).then(Boolean, () => false) : canConnect({ port: this.port, host: "127.0.0.1" })));
     for (const child of [x, this.app]) child.gone.then((reason) => this.#stopping || this.onexit(reason));
   }
 
@@ -194,6 +211,27 @@ export class Desktop {
     } finally {
       socket.destroy();
     }
+  }
+
+  async #x11(...args) {
+    const { stdout } = await execFileAsync("xdotool", args.map(String), { env: this.env, timeout: X11_TIMEOUT_MS });
+    return stdout.trim();
+  }
+
+  /**
+   * Writes `text` to the application's AI agent, in the box at `gui.agent.chat`, and sends it. With `bringUp` the steps in
+   * `gui.agent.front` show that box first: a person can be somewhere else in the application.
+   */
+  async say(text, bringUp) {
+    const { x, fromBottom } = this.gui.agent.chat;
+    for (const step of bringUp ? this.gui.agent.front : []) {
+      await this.#x11(...step);
+      await delay(STEP_MS);
+    }
+    const [, height] = (await this.#x11("getdisplaygeometry")).split(" ").map(Number);
+    await this.#x11("mousemove", x, height - fromBottom, "click", 1, "sleep", 0.1, "key", "ctrl+End");
+    await this.#x11("type", "--delay", 5, "--", text);
+    await this.#x11("key", "Return");
   }
 
   /** Pids of the application's open file dialogs: zenity is its child in the same process group. */
