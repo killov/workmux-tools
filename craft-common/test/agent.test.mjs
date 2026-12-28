@@ -316,6 +316,21 @@ it("a small screen gets a desktop the application fits into", () => {
   filter.push(HANDSHAKE);
   assert.deepEqual(filter.push(resize(390, 780)), resize(1_000, 2_000));
   assert.deepEqual(filter.push(resize(1_600, 900)), resize(1_600, 900));
+  const refusing = new InputFilter({ readOnly: false, onInput: () => {}, allowSize: (width) => width > 1_000 });
+  refusing.push(HANDSHAKE);
+  assert.equal(refusing.push(resize(390, 780)).length, 0);
+  assert.deepEqual(refusing.push(resize(1_600, 900)), resize(1_600, 900));
+});
+
+it("a drag is never over between two pictures of the application", () => {
+  const filter = new InputFilter({ readOnly: false, onInput: () => {} });
+  filter.push(HANDSHAKE);
+  const holds = (...events) => events.map(([buttons, x]) => (filter.push(Buffer.from([5, buttons, 0, x, 0, 10])), filter.hold));
+  const [moving, down, first, second, up] = holds([0, 10], [1, 10], [1, 60], [1, 90], [0, 90]);
+  assert.deepEqual([moving, down, second], [0, 0, 0]);
+  assert.ok(first > 100 && first <= 120, `the first move waits ${first} ms`);
+  assert.ok(up > first + 100 && up <= first + 120, `the button waits ${up} ms`);
+  assert.deepEqual(holds([1, 90], [0, 90], [1, 90], [0, 92]), [0, 0, 0, 0], "a click is passed on at once");
 });
 
 it("nothing of the relay's address is logged", withPlugin({ gui: AGENT, prepare }, async (plugin) => {

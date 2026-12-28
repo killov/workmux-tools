@@ -62,6 +62,7 @@
     "settings": {
       ".config/anicraft/prefs.json": { "start_screen": false, "desktop_offered": true, "autosave": true, "autosave_edits": 1 }
     },
-    "blockedHosts": ["api.github.com", "github.com"]
+    "blockedHosts": ["api.github.com", "github.com"],
+    "minSize": { "width": 1000, "height": 600 }
   }
 }

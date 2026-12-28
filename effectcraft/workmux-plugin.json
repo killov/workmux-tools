@@ -1,8 +1,8 @@
 {
   "$schema": "https://app.workmux.com/schemas/workmux-plugin.v1.json",
   "version": 1,
-  "pluginVersion": "1.1.1",
-  "changelog": "Internal: the shared window code keeps unsaved tabs that AniCraft left behind. Nothing changes for EffectCraft.",
+  "pluginVersion": "1.1.2",
+  "changelog": "The Cloud version on a phone has the Zoom button of the browser version, to enlarge and move the picture. A phone no longer changes the size of the picture for a person at a computer, and quick drags are no longer missed.",
   "slug": "effectcraft",
   "name": "EffectCraft",
   "description": "Headless motion graphics and VFX compositor in the style of After Effects (EffectCraft from ArtCraft, open source, written in Rust). Builds compositions with text, shape and solid layers, animates them with keyframes and expressions, 2.5D/3D layers, masks and track mattes, applies effects (blur, glow, color correction…), imports video, images, After Effects projects (AEP) and Lottie, runs any of its engine commands, renders PNG frames and exports H.264 MP4, ProRes MOV, WebM, GIF, PNG sequences and Lottie.",

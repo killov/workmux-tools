@@ -310,6 +310,24 @@ describe("the page itself", { skip: NO_CHROMIUM }, () => {
     assert.equal((await s.inspect()).path, file);
   }));
 
+  test("on a phone it is scaled down, and can be zoomed and moved", inPage(async ({ page }) => {
+    await page.resize(390, 844, true);
+    const seen = () => page.eval(`(({ x, y, width }) => [x, y - document.getElementById("app").getBoundingClientRect().y, width].map(Math.round))(document.querySelector("#app iframe").getBoundingClientRect())`);
+    const shows = (wanted) => waitFor(async () => String(await seen()) === String(wanted), wanted);
+    const press = async () => page.touch([await page.eval(`(({ x, y }) => [x + 10, y + 10])(document.getElementById("zoom").getBoundingClientRect())`)]);
+    await shows([0, 0, 390]);
+    await press();
+    await shows([0, 0, 780]);
+    await page.touch([[300, 600]], [[250, 500]], [[200, 400]]);
+    await shows([-100, -200, 780]);
+    await press();
+    assert.equal(await page.eval(`document.getElementById("pan").hidden`), true);
+    await shows([-100, -200, 780]);
+    await page.resize(1_200, 800);
+    await shows([0, 0, 1_200]);
+    assert.equal(await page.eval(`document.getElementById("zoom").hidden`), true);
+  }));
+
   test("the agent's steps are in it at once, the person's in the file", inPage(async ({ s, tabs, person, file }) => {
     assert.equal((await s.call("batch", batch("1", "2"))).error, false);
     assert.deepEqual((await tabs())[0].items, ["a", "1", "2"]);

@@ -127,8 +127,8 @@ module, and the sources up to 0.23.0 and `main` have no such interface.
 - The app cannot reach `api.github.com` and `github.com`: the check for updates fails and the pinned version stays.
 - The clipboard needs the browser's permission, see the buttons at the top.
 - **On a phone** (tried at 390×844 with touch in Chromium's emulation): the whole app is visible, scaled down from a desktop
-  1000 px wide, so its panels are tiny; there is no zoom of the picture. Watching the bot and selecting a frame with a tap work. A real phone was
-  **not verified**.
+  1000 px wide, so its panels are tiny. "Zoom" enlarges the picture; while it is on, a finger moves it and two fingers zoom.
+  Turn it off to work: choosing a tool, a double tap into a text and dragging a frame work. A real phone was **not verified**.
 
 ### Measured
 

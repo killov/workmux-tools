@@ -18,7 +18,7 @@ import { InputFilter, SIZE_ENCODINGS } from "../gui/rfb.mjs";
 import { startWeb } from "../gui/web.mjs";
 import { CHECK_MS, retryDelay, watchPicture } from "../gui/web/first-frame.js";
 import { NO_CHROMIUM, startChromium } from "./chromium.mjs";
-import { HANDSHAKE, UI_TOKEN, delay, socket, waitFor, withPlugin } from "./plugin.mjs";
+import { GUI, HANDSHAKE, UI_TOKEN, VIEWER, delay, socket, waitFor, withPlugin } from "./plugin.mjs";
 
 const missing = ["Xvnc", "openbox", "zenity", "xev", "xdotool", "xprop", "xwininfo"].filter((name) => spawnSync("which", [name]).status !== 0);
 const skipReal = missing.length ? `not installed: ${missing.join(", ")}` : false;
@@ -30,6 +30,15 @@ const real = {
       fs.symlinkSync(spawnSync("which", [name], { encoding: "utf8" }).stdout.trim(), path.join(dir, "bin", name));
     }
   },
+};
+
+// SetDesktopSize with one screen.
+const resize = (width, height) => {
+  const message = Buffer.alloc(24);
+  message[0] = 251;
+  message[6] = 1;
+  for (const [value, ...offsets] of [[width, 2, 16], [height, 4, 18]]) for (const offset of offsets) message.writeUInt16BE(value, offset);
+  return message;
 };
 
 describe("a real display", { skip: skipReal }, () => {
@@ -103,14 +112,6 @@ describe("a real display", { skip: skipReal }, () => {
     await waitFor(async () => !(await s.call("add", { item: "b" })).error, "the agent to go on");
   }));
 
-  // SetDesktopSize with one screen.
-  const resize = (width, height) => {
-    const message = Buffer.alloc(24);
-    message[0] = 251;
-    message[6] = 1;
-    for (const [value, ...offsets] of [[width, 2, 16], [height, 4, 18]]) for (const offset of offsets) message.writeUInt16BE(value, offset);
-    return message;
-  };
   const ending = (ws) => new Promise((resolve) => ws.once("close", () => resolve("closed")));
 
   test("somebody's new size does not close a connection that is just starting", withPlugin(real, async (plugin) => {
@@ -150,6 +151,53 @@ describe("a real display", { skip: skipReal }, () => {
     await waitFor(() => Buffer.concat(received).length > 24, "the display to answer");
     ws.terminate();
     assert.doesNotMatch(plugin.log(), /blacklist/i);
+  }));
+
+  test("a phone does not change the desktop of a computer", withPlugin({ ...real, gui: { ...GUI, minSize: { width: 1_000, height: 600 } } }, async (plugin) => {
+    await plugin.open();
+    const { x } = desktop(plugin);
+    const size = () => x("xdotool", "getdisplaygeometry");
+    const connect = async (headers) => {
+      const ws = await socket(plugin, "vnc", headers);
+      ws.send(Buffer.concat([HANDSHAKE, SIZE_ENCODINGS]));
+      await delay(300);
+      return ws;
+    };
+    const becomes = (wanted) => waitFor(() => size() === wanted, wanted);
+    const stays = async (wanted) => {
+      await delay(400);
+      assert.equal(size(), wanted);
+    };
+
+    const phone = await connect();
+    phone.send(resize(390, 780));
+    await becomes("1000 2000");
+    const computer = await connect();
+    computer.send(resize(1_600, 900));
+    await becomes("1600 900");
+    const late = await connect();
+    for (const ws of [phone, late]) {
+      ws.send(resize(844, 390));
+      await stays("1600 900");
+    }
+    late.terminate();
+    const viewer = await connect(VIEWER);
+    viewer.send(resize(1_200, 700));
+    await stays("1600 900");
+    const second = await connect();
+    second.send(resize(1_200, 700));
+    await becomes("1200 700");
+    // The narrow window of a computer still has more room than a phone.
+    second.terminate();
+    computer.send(resize(900, 600));
+    await becomes("1000 667");
+    phone.send(resize(390, 780));
+    await stays("1000 667");
+    computer.terminate();
+    await delay(200);
+    phone.send(resize(390, 780));
+    await becomes("1000 2000");
+    for (const ws of [phone, viewer]) ws.terminate();
   }));
 });
 
@@ -205,16 +253,18 @@ describe("the page in Chromium", { skip: NO_CHROMIUM }, () => {
     fs.rmSync(dir, { recursive: true, force: true });
   });
 
-  // A display that gets as far as the test lets it. The input it received is what a filter for viewers would drop.
-  async function startDisplay(size = [800, 600]) {
+  // A display that gets as far as the test lets it. The input it received is what a filter for viewers would drop; `pointer`
+  // has the events of the mouse, `sizes` the sizes the desktop was asked for.
+  async function startDisplay({ size = [800, 600], minSize } = {}) {
     const vncSocket = path.join(dir, `vnc-${Math.random()}`);
     const d = { connections: [], refuse: false };
     const server = net.createServer((client) => {
-      const connection = { client, input: 0, ready: false };
+      const connection = { client, size, input: 0, ready: false, pointer: [], sizes: [] };
       d.connections.push(connection);
       client.on("error", () => {});
       if (d.refuse) return client.destroy();
       const viewer = new InputFilter({ readOnly: true, onInput() {} });
+      const reader = new InputFilter({ readOnly: false, onInput() {} });
       let received = Buffer.alloc(0);
       let passed = 0;
       let step = 0;
@@ -232,21 +282,48 @@ describe("the page in Chromium", { skip: NO_CHROMIUM }, () => {
         while (step < answers.length && received.length >= answers[step][0]) client.write(answers[step++][1]);
         connection.ready = step === answers.length && received.length > 14 + SIZE_ENCODINGS.length;
         connection.input = received.length + SIZE_ENCODINGS.length - passed;
+        for (const byte of data) {
+          const message = reader.push(Buffer.of(byte)); // whole ones only
+          if (message[0] === 5) connection.pointer.push({ buttons: message[1], x: message.readUInt16BE(2), y: message.readUInt16BE(4) });
+          if (message[0] === 251) {
+            connection.sizes.push([message.readUInt16BE(2), message.readUInt16BE(4)]);
+            d.resize(connection, connection.sizes.at(-1), 1);
+          }
+        }
       });
     });
     await new Promise((resolve) => server.listen(vncSocket, resolve));
-    /** Sends the whole picture, `paint(x, y)` gives its colours. */
-    d.draw = ({ client }, paint) => {
-      const [width, height] = size;
+    const rect = (x, width, height, encoding) => {
       const head = Buffer.alloc(16);
       head.writeUInt16BE(1, 2);
+      head.writeUInt16BE(x, 4);
       head.writeUInt16BE(width, 8);
       head.writeUInt16BE(height, 10);
+      head.writeInt32BE(encoding, 12);
+      return head;
+    };
+    /** Tells the page the size of the desktop and that it can ask for another one; `reason` 1 answers its request. */
+    d.resize = (connection, [width, height], reason = 0) => {
+      connection.size = [width, height];
+      const screens = Buffer.alloc(20);
+      screens[0] = 1;
+      screens.writeUInt16BE(width, 12);
+      screens.writeUInt16BE(height, 14);
+      connection.client.write(Buffer.concat([rect(reason, width, height, -308), screens]));
+    };
+    /** Sends the whole picture, `paint(x, y)` gives its colours. */
+    d.draw = ({ client, size: [width, height] }, paint) => {
+      const head = rect(0, width, height, 0);
       const pixels = Buffer.alloc(width * height * 4, 255);
       for (let y = 0; y < height; y++) for (let x = 0; x < width; x++) pixels.set(paint(x, y), 4 * (y * width + x));
       client.write(Buffer.concat([head, pixels]));
     };
-    const window = { status: () => ({ state: "open", message: "", version: "cloud", versions: ["browser", "cloud"] }), vncSocket: () => vncSocket, personInput() {}, start() {}, choose() {}, browser: () => null, record: () => null };
+    let version = "cloud";
+    const choose = (wanted) => {
+      version = wanted;
+      web.statusChanged();
+    };
+    const window = { status: () => ({ state: "open", message: "", version, versions: ["browser", "cloud"] }), minSize, vncSocket: () => vncSocket, personInput() {}, start() {}, choose, browser: () => null, record: () => null };
     const port = await new Promise((resolve) => {
       const probe = net.createServer().listen(0, "127.0.0.1", () => {
         const { port: free } = probe.address();
@@ -263,8 +340,8 @@ describe("the page in Chromium", { skip: NO_CHROMIUM }, () => {
     return d;
   }
 
-  const withPage = (run) => async () => {
-    const display = await startDisplay();
+  const withPage = (run, options) => async () => {
+    const display = await startDisplay(options);
     const page = await chromium.open(display.url);
     try {
       await run(display, page);
@@ -345,4 +422,153 @@ describe("the page in Chromium", { skip: NO_CHROMIUM }, () => {
     display.draw(connection, app);
     await waitFor(async () => (await page.see()).notice === null, "the picture");
   }));
+
+  describe("on a phone", () => {
+    const minSize = { width: 1_000, height: 600 };
+    const PHONE = [390, 844, true];
+    const COMPUTER = [1_600, 900];
+
+    // The page `connection` belongs to, once its person can work in it.
+    async function shown(display, page, connection) {
+      display.resize(connection, connection.size);
+      const { sizes } = connection;
+      for (let seen = -1; seen !== sizes.length; await delay(400)) seen = sizes.length;
+      display.draw(connection, app);
+      await waitFor(async () => (await page.see()).notice === null, "the picture");
+    }
+    const next = async (display, count) => {
+      await waitFor(() => display.connections[count]?.ready, "the handshake");
+      return display.connections[count];
+    };
+    const view = (page) => page.eval(`(({ x, y, width, height }) => ({ x, y, width, height }))(document.getElementById("view").getBoundingClientRect())`);
+    const middle = (page, id) => page.eval(`(({ x, y, width, height }) => [x + width / 2, y + height / 2])(document.getElementById("${id}").getBoundingClientRect())`);
+    const press = async (page, id) => page.touch([await middle(page, id)]);
+    const pressed = (page) => page.eval(`document.getElementById("zoom").getAttribute("aria-pressed") === "true" && !document.getElementById("pan").hidden`);
+
+    // The point of the desktop below a point of the page, which shows the whole desktop `zoom` times larger, moved by `pan`.
+    function below([x, y], box, [width, height], zoom = 1, pan = [0, 0]) {
+      const scale = zoom * Math.min(box.width / width, box.height / height);
+      return [(x - box.x - pan[0] - (zoom * box.width - width * scale) / 2) / scale, (y - box.y - pan[1] - (zoom * box.height - height * scale) / 2) / scale];
+    }
+    const near = (event, [x, y], what) => assert.ok(Math.abs(event.x - x) <= 3 && Math.abs(event.y - y) <= 3, `${what}: ${event.x},${event.y} instead of ${x},${y}`);
+
+    // A tap, two quick ones and a drag end where the finger is.
+    async function touches(page, connection, ...place) {
+      const box = await view(page);
+      const target = (point) => below(point, box, connection.size, ...place);
+      const events = async (count, ...paths) => {
+        connection.pointer.length = 0;
+        for (const path of paths) await page.touch(...path);
+        await waitFor(() => connection.pointer.filter((e, i, all) => !e.buttons && all[i - 1]?.buttons).length === count, "the button to be released");
+        return connection.pointer;
+      };
+      const point = [120, 300];
+      near((await events(1, [[point]])).find((e) => e.buttons), target(point), "tap");
+      await delay(1_100); // longer than noVNC counts taps together
+      const twice = (await events(2, [[point]], [[[122, 301]]])).filter((e) => e.buttons);
+      assert.equal(twice.length, 2);
+      for (const event of twice) near(event, target(point), "double tap");
+      const [from, to] = [[100, 250], [260, 520]];
+      const drag = await events(1, [[from], [[180, 390]], [to]]);
+      near(drag.find((e) => e.buttons), target(from), "start of the drag");
+      near(drag.at(-1), target(to), "end of the drag");
+    }
+
+    test("a tap, a double tap and a drag hit what is under the finger, also after zoom, moving and pinching", withPage(async (display, page) => {
+      await page.resize(...PHONE);
+      const connection = await next(display, 0);
+      await shown(display, page, connection);
+      const box = await view(page);
+      assert.deepEqual(connection.sizes.at(-1), [1_000, Math.round((Math.floor(box.height) * 1_000) / 390)]);
+      await touches(page, connection);
+
+      const asked = connection.sizes.length;
+      await press(page, "zoom");
+      assert.equal(await pressed(page), true);
+      const { input } = connection;
+      await page.touch([[300, 600]], [[250, 500]], [[200, 400]]);
+      await page.key("keyDown");
+      await page.key("keyUp");
+      await delay(200);
+      assert.equal(connection.input, input, "nothing goes to the application while the picture is moved");
+      await press(page, "zoom");
+      assert.equal(await pressed(page), false);
+      await touches(page, connection, 2, [-100, -200]);
+      await page.key("keyDown");
+      await page.key("keyUp");
+      await waitFor(() => connection.input > input, "the keys again");
+
+      await press(page, "zoom");
+      const { input: before } = connection;
+      await page.touch([[165, 400], [225, 400]], [[155, 400], [235, 400]], [[150, 400], [240, 400]]);
+      const { zoom, pan } = await page.eval(`(({ width, left, top }) => ({ zoom: parseFloat(width) / 100, pan: [parseFloat(left), parseFloat(top)] }))(document.getElementById("screen").style)`);
+      assert.ok(Math.abs(zoom - 3) < 0.01, `pinched to ${zoom}`);
+      const [held, now] = [below([195, 400], box, connection.size, 2, [-100, -200]), below([195, 400], box, connection.size, zoom, pan)];
+      near({ x: now[0], y: now[1] }, held, "the point between the fingers");
+      await delay(200);
+      assert.equal(connection.input, before);
+      await press(page, "zoom");
+      await touches(page, connection, zoom, pan);
+      assert.equal(connection.sizes.length, asked, "the zoom does not change the desktop");
+    }, { minSize }));
+
+    test("asks for the size of the desktop once, not until it gets it", withPage(async (display, page) => {
+      await page.resize(...PHONE);
+      const connection = await next(display, 0);
+      await shown(display, page, connection);
+      const asked = connection.sizes.length;
+      assert.ok(asked >= 1 && asked <= 2, `asked ${asked} times`);
+      await page.eval(`document.querySelector("main").style.marginBottom = "10.4px"`);
+      await waitFor(() => connection.sizes.length > asked, "the new size");
+      await delay(1_000);
+      assert.equal(connection.sizes.length, asked + 1);
+    }, { minSize }));
+
+    test("leaves the size to a computer until that one has left", withPage(async (display, page) => {
+      const phone = page;
+      await phone.resize(...PHONE);
+      const first = await next(display, 0);
+      await shown(display, phone, first);
+      const asked = first.sizes.length;
+      const computer = await chromium.open(display.url);
+      await computer.resize(...COMPUTER);
+      const second = await next(display, 1);
+      await shown(display, computer, second);
+      assert.equal(second.sizes.at(-1)[0], 1_600);
+      assert.equal(await computer.eval(`document.getElementById("zoom").hidden`), true);
+      const viewer = await chromium.open(display.url, VIEWER);
+      await viewer.resize(...PHONE);
+      const third = await next(display, 2);
+      await shown(display, viewer, third);
+      await phone.resize(844, 390, true);
+      await delay(800);
+      assert.equal(first.sizes.length, asked);
+      assert.deepEqual(third.sizes, []);
+      // Who only watches can look closer too.
+      await press(viewer, "zoom");
+      assert.equal(await viewer.eval(`document.getElementById("screen").style.width`), "200%");
+      await computer.close();
+      await waitFor(() => first.sizes.length > asked, "the phone's size");
+      assert.equal(first.sizes.at(-1)[1], 600);
+      await delay(500);
+      assert.equal(first.sizes.length, asked + 1);
+      await viewer.close();
+    }, { minSize }));
+
+    test("starts without zoom after the other version was shown", withPage(async (display, page) => {
+      await page.resize(...PHONE);
+      await shown(display, page, await next(display, 0));
+      await press(page, "zoom");
+      await page.eval(`document.querySelector('[data-version="browser"]').click()`);
+      await waitFor(() => page.eval(`document.body.dataset.version === "browser"`), "the other version");
+      assert.equal(await page.eval(`document.getElementById("zoom").hidden && document.getElementById("pan").hidden`), true);
+      await page.eval(`document.querySelector('[data-version="cloud"]').click()`);
+      const connection = await next(display, 1);
+      await shown(display, page, connection);
+      assert.equal(await pressed(page), false);
+      await touches(page, connection);
+      await press(page, "zoom");
+      assert.equal(await pressed(page), true);
+    }, { minSize }));
+  });
 });

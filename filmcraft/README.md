@@ -108,8 +108,8 @@ sends is taken, in the Cloud version their input is dropped on the server.
 
 On a phone (tried at 390×844 with touch in Chromium's emulation):
 
-- The app has no layout for narrow screens. It is laid out 1000 px wide and scaled down; "Zoom" enlarges it, and while it
-  is on, a finger moves the picture instead of working in the app. Panels stay small.
+- The app has no layout for narrow screens. Both versions lay it out at least 1000 px wide and scale it down; "Zoom" enlarges
+  it, and while it is on, a finger moves the picture and two fingers zoom instead of working in the app. Panels stay small.
 - Moving the playhead, selecting a clip, adding a file and switching versions work by touch. In the emulation the text
   field got the focus, which opens the on-screen keyboard, only with the second tap.
 - **Not verified:** a real phone, iOS Safari and a phone that was locked for long. The tests stand in for sleep and
@@ -131,6 +131,7 @@ On a phone (tried at 390×844 with touch in Chromium's emulation):
   Timeline when no sequence is open.
 - The Cloud version says "Connecting…" until the first picture is there and drops mouse and keys until then. With several
   people who control it the picture has the size of the page that opened or changed its size last; the others see it scaled.
+  A page narrower than 1000 px, like a phone, does not change the size while a wider one is connected.
 - While a person has a dialog open, the bot's calls are refused with a message. A file dialog stays above the app and cannot be minimized. Commands that would discard a person's
   unsaved work are refused as well.
 - `render_preview` and `render_frame` return a screenshot of the Program panel while the Cloud version is open and move

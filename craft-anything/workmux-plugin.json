@@ -1,8 +1,8 @@
 {
   "$schema": "https://app.workmux.com/schemas/workmux-plugin.v1.json",
   "version": 1,
-  "pluginVersion": "1.1.4",
-  "changelog": "Internal: the shared window code keeps unsaved tabs that AniCraft left behind. Nothing changes for Craft Anything.",
+  "pluginVersion": "1.1.5",
+  "changelog": "The window on a phone has a Zoom button that enlarges and moves the picture, so the text is readable. A phone no longer changes the size of the picture for a person at a computer, and quick drags are no longer missed.",
   "slug": "craft-anything",
   "name": "Craft Anything",
   "description": "Headless reverse-engineering workbench (Craft Anything from ArtCraft, early alpha): studies how a program, app or file works (ELF/PE/Mach-O, .NET, Java/JAR, Android APK, iOS IPA, Electron/JS bundles, WebAssembly, firmware, databases, game files) — triage, functions, strings, pseudo-C, classes and resources — and writes an evidence-backed report as Markdown or HTML. Rebuilding a program and website capture are not available.",

@@ -112,10 +112,11 @@ AniCraft have no web build (checked up to 0.3.0 and the prerelease 0.4.0 on 2026
   starts empty**, as `/work` does: what was not downloaded is gone.
 - The app cannot reach `api.github.com` and `github.com`: "Check for Updates" fails and the pinned version stays.
 - Clipboard and sound need the browser's permission, see the buttons at the top.
-- **On a phone** (tried at 390×844 with touch in Chromium's emulation): selecting a layer, moving the playhead, choosing a
-  tool and drawing with a finger work. The app has no layout for narrow screens and is cut off on the right below about
-  900 px: upright, the Properties and Library panels and most of the timeline are out of reach, and there is no zoom. Turned
-  on its side (844×390) a part of Properties shows, but little of the timeline. A real phone was **not verified**.
+- **On a phone** (tried at 390×844 and 844×390 with touch in Chromium's emulation): the app has no layout for narrow screens,
+  so the desktop is at least 1000×600 and shown smaller. Upright the whole app is visible, with Properties, Library and the
+  timeline, but tiny. "Zoom" enlarges it; while it is on, a finger moves the picture and two fingers zoom. Turn it off to work:
+  choosing a tool and drawing with a finger hit the right place. On its side the app shows only the upper
+  part of its tool column. A real phone was **not verified**.
 
 ### Measured
 

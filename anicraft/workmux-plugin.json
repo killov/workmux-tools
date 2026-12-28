@@ -1,8 +1,8 @@
 {
   "$schema": "https://app.workmux.com/schemas/workmux-plugin.v1.json",
   "version": 1,
-  "pluginVersion": "1.1.6",
-  "changelog": "Unsaved projects in tabs are no longer deleted when the window opens after the plugin was killed or after they could not be saved: they become files in /work, once, and the person and the bot are told their paths. When /work is full or read-only they are kept, both are told, and the next open tries again.",
+  "pluginVersion": "1.1.7",
+  "changelog": "The window on a phone: the whole app fits, with Properties, Library and the timeline, and a Zoom button enlarges and moves it. A phone no longer changes the size of the picture for a person at a computer, and quick drags are no longer missed.",
   "slug": "anicraft",
   "name": "AniCraft",
   "description": "Headless 2D vector animation in the style of Flash/Animate (AniCraft from ArtCraft, open source, written in Rust). Draws shapes and paths, builds symbols, keyframes, motion and shape tweens on a timeline with layers and scenes, imports SVG, images and sound, runs any of its engine commands, renders PNG frames and exports animated GIF, MP4, WebM, Lottie JSON, SVG and PNG frames, sprite sheets and HTML.",

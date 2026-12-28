@@ -88,6 +88,7 @@
       }
     },
     "blockedHosts": ["api.github.com", "github.com"],
+    "minSize": { "width": 1000, "height": 600 },
     "web": {
       "sha256": "1cf3072e3f3b6535fcd024d6f6ab2a16cf7776345d868037dc630de0ad0dbbb8",
       "api": "filmcraft",

@@ -52,6 +52,7 @@
     "exports": ["export", "file.export"],
     "discardCommands": ["file.close", "file.revert", "app.closePresentation"],
     "blockedHosts": ["api.github.com", "github.com"],
+    "minSize": { "width": 1000, "height": 600 },
     "web": {
       "sha256": "3196e537fcfab538aaa2e88584bc74e29bb584459b916ab584ac22fbafe32db5",
       "api": "deckcraft",

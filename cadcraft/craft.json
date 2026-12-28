@@ -81,6 +81,7 @@
     "openCommands": ["open", "new_drawing", "new", "recover", "document.switch", "xopen"],
     "discardCommands": ["close", "closeall", "ui.quit"],
     "blockedHosts": ["api.github.com", "github.com"],
+    "minSize": { "width": 1000, "height": 600 },
     "web": {
       "sha256": "300e870c50b66d371055915ba95e3ddbfd4c45431466d5214743b5dcab95a0e1",
       "api": "cadcraft",

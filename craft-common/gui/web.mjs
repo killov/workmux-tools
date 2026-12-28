@@ -90,7 +90,7 @@ export async function startWeb({ port, contract, name, log, window, appDir, sett
   const projects = new WebSocketServer({ noServer: true, perMessageDeflate: true, maxPayload: MAX_PROJECT });
   const clients = () => [...wss.clients, ...projects.clients];
   const statusSockets = new Set();
-  const controllers = new Set(); // connections to the picture whose person may work in it
+  const controllers = new Map(); // connections to the picture whose person may work in it -> room(), 0 until they ask for a size
   const listeners = new Set();
   let recorder = null;
 
@@ -141,21 +141,32 @@ export async function startWeb({ port, contract, name, log, window, appDir, sett
     pipeline(fs.createReadStream(entry.file, { start: offset, end: offset + length - 1 }), res, () => {});
   }
 
+  // How much of the width the application needs a page has. The desktop follows the page with the most room, of several such
+  // the one that asked last: a phone must not change the desktop of a person at a computer.
+  const room = (width) => Math.min(width, window.minSize?.width ?? 0);
+
   function vnc(ws, visitor) {
     const socketPath = window.vncSocket();
     if (!socketPath) return ws.close(1013, "the window is not open");
-    const filter = new InputFilter({ readOnly: visitor.readOnly, onInput: window.personInput, minSize: window.minSize });
+    const allowSize = (width) => {
+      if (!controllers.has(ws)) return false; // it closed before this was read
+      controllers.set(ws, room(width));
+      return room(width) >= Math.max(...controllers.values());
+    };
+    const filter = new InputFilter({ readOnly: visitor.readOnly, onInput: window.personInput, minSize: window.minSize, allowSize });
     const input = new Transform({
       transform(chunk, _encoding, done) {
         try {
-          done(null, filter.push(chunk));
+          const bytes = filter.push(chunk);
+          if (filter.hold) setTimeout(done, filter.hold, null, bytes);
+          else done(null, bytes);
         } catch (err) {
           done(err);
         }
       },
     });
     if (!visitor.readOnly) {
-      controllers.add(ws);
+      controllers.set(ws, 0);
       ws.on("close", () => {
         controllers.delete(ws);
         tellStatus();

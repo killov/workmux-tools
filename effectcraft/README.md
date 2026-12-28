@@ -132,8 +132,8 @@ sends is taken, in the Cloud version their input is dropped on the server.
 On a phone (tried at 390×844 with touch in Chromium's emulation):
 
 - EffectCraft has no layout for narrow screens. Both versions lay it out 1000 px wide and scale it down: everything is
-  there and a tap selects a layer, but the buttons are small. In the browser version "Zoom" enlarges the page; while it is on, a
-  finger moves the picture instead of working in the app.
+  there and a tap selects a layer, but the buttons are small. "Zoom" enlarges the picture; while it is on, a finger moves it and
+  two fingers zoom instead of working in the app.
 - **Not verified:** a real phone with its keyboard, iOS Safari and a phone that was locked for long.
 
 ### Good to know

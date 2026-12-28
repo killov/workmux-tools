@@ -133,7 +133,8 @@ the title bar is true.
 - The app cannot reach `api.github.com` and `github.com`: the pinned version stays.
 - **On a phone** (tried at 390×844 and 844×390 with touch in Chromium's emulation): opening a function with a finger works. The
   app has no layout for narrow screens, so the desktop is at least 1000 pixels wide and shown smaller: upright everything is
-  visible but the text is tiny, on its side it is readable. A real phone was **not verified**.
+  visible but the text is tiny. "Zoom" makes it readable; while it is on, a finger moves the picture and two fingers zoom, turn
+  it off to work in the app. A real phone was **not verified**.
 
 ### Measured
 

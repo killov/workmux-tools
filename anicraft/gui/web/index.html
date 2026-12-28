@@ -15,9 +15,9 @@
   </div>
   <span id="state" role="status">Connecting…</span>
   <span id="uploaded" role="status"></span>
+  <button id="zoom" type="button" aria-pressed="false" hidden>Zoom</button>
   <span class="for-browser">
     <button id="take" type="button" hidden>Take control</button>
-    <button id="zoom" type="button" aria-pressed="false" hidden>Zoom</button>
     <button id="add" type="button">Add files</button>
     <button id="export" type="button" title="Exports what is open on the machine and saves the file in /work, like the bot does.">Export</button>
   </span>
@@ -28,16 +28,16 @@
 </header>
 <p id="version-note" hidden></p>
 <main>
-  <div id="screen" class="for-cloud"></div>
+  <div id="view" class="for-cloud"><div id="screen"></div></div>
+  <div id="app" class="for-browser">
+    <div id="veil" hidden><p id="veil-text"></p></div>
+  </div>
+  <div id="pan" hidden><p>Drag to move, pinch to zoom. Press Zoom again to work in the application.</p></div>
   <section id="clip" hidden>
     <label for="clip-text">Clipboard of the window</label>
     <textarea id="clip-text" rows="6" spellcheck="false"></textarea>
     <p>Text copied in the application appears here. To paste, put the text here and press Ctrl+V in the application.</p>
   </section>
-  <div id="app" class="for-browser">
-    <div id="veil" hidden><p id="veil-text"></p></div>
-    <div id="pan" hidden><p>Drag to move, pinch to zoom. Press Zoom again to work in the application.</p></div>
-  </div>
   <section id="notice">
     <p id="notice-text"></p>
     <button id="start" type="button" hidden>Start again</button>

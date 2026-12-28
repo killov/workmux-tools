@@ -137,11 +137,9 @@ sends is taken, in the Cloud version their input is dropped on the server.
 
 On a phone (tried at 390×844 with touch in Chromium's emulation):
 
-- The app has no layout for narrow screens. In the browser version it is laid out 1000 px wide and scaled down: the drawing is under half
-  of the width, the tool buttons are small, but a line can be drawn with taps. "Zoom" enlarges the page, and while it is on, a finger
-  moves the picture instead of working in the app.
-- In the Cloud version the app is shown 1:1 and cut off at the right: palettes take more than half of the width, the
-  drawing needs them collapsed (« at their top). Drawing with taps works.
+- The app has no layout for narrow screens. Both versions lay it out at least 1000 px wide and scale it down: the drawing is
+  under half of the width, the tool buttons are small, but a line can be drawn with taps. "Zoom" enlarges the picture, and while
+  it is on, a finger moves it and two fingers zoom instead of working in the app.
 - **Not verified:** a real phone, iOS Safari and a phone that was locked for long. The tests stand in for sleep and
   hidden pages.
 

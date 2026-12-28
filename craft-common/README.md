@@ -152,7 +152,7 @@ that no CLI can reach, but whose own AI agent works in its window, is driven [th
 | `commands.mjs` | which commands a call names, also typed at a command line (`gui.typed`) |
 | `files.mjs` | the list of files in `/work` for WorkMux and which of them a person changed |
 | `desktop.mjs` | the processes: Xvnc, openbox, PulseAudio, the application, a proxy that blocks its update check |
-| `web.mjs`, `rfb.mjs`, `web/` | HTTP and WebSockets on `ui.port`, the input filter for viewers, the page (`window.js`, and `cloud.js` with noVNC; `first-frame.js` decides when its picture is there) |
+| `web.mjs`, `rfb.mjs`, `web/` | HTTP and WebSockets on `ui.port`, the input filter for viewers, the page (`window.js`, and `cloud.js` with noVNC; `first-frame.js` decides when its picture is there; `zoom.js` is the zoom of both versions on a narrow page) |
 | `browser.mjs`, `control.mjs`, `web/browser.js`, `web/frame.js` | only with `gui.web`: the project between the page and the machine, the control port for the CLI, the page around the application and the script inside its frame |
 | `agent.mjs`, `investigation.mjs` | only with `gui.agent`: the endpoint the application's agent asks for work, and the investigation of Craft Anything between the window and the engine next to it |
 | `install.sh`, `conf/` | Debian packages and configuration for the image |
@@ -214,12 +214,20 @@ that no CLI can reach, but whose own AI agent works in its window, is driven [th
   arrived, the application has drawn it, and it has the size the page asked for or keeps another one for a second. Until
   then the page says "Connecting…" and drops mouse, keys and clipboard, it does not keep them for later. A connection that
   fails, or has no picture within 20 s, is tried again after 1, 2, 4 and 8 s, then the page offers "Start again".
-- **Several people.** The desktop has one size, that of the page of whoever works in it. With several of them the one whose
-  page opened or changed its size last decides, the others see it scaled. Xvnc closes a connection in its handshake when
+- **A narrow page.** Below 1000 px both versions keep the width of the application (in the Cloud version with `gui.minSize`)
+  and scale it down. The button "Zoom" enlarges it twice; while it is on, one finger moves the picture, two zoom up to four
+  times and nothing goes to the application. Turned off, the picture stays where it is and taps work in it. The Cloud version
+  enlarges the element of noVNC, not with a CSS transformation: noVNC would send clicks to another place.
+- **Several people.** The desktop has one size, that of the page of whoever works in it. With several of them the server
+  (`web.mjs`) decides: a page narrower than `gui.minSize` does not change the desktop while a wider one is connected, so a
+  phone leaves the desktop of a person at a computer alone; among equal ones the page that opened or changed its size last
+  decides. The others see it scaled. A page asks once, when it connects, when its size changes and when it is left alone.
+  Xvnc closes a connection in its handshake when
   the size changes, so `rfb.mjs` sends the encodings for it together with `ClientInit`; its blacklist is off, because
   everybody comes through one socket.
 - **Input.** Everybody whose role is not `control` only watches: `rfb.mjs` drops keys, mouse, clipboard and resizing
-  on the server. Every request and WebSocket needs the token.
+  on the server. Every request and WebSocket needs the token. A drag quicker than the application draws without a GPU is
+  held back there a little (at most 120 ms before its first move and 120 ms before its end), or the application would miss it.
 - **Files a person changed.** A file counts as the person's when it was written in the open window after their first
   input, outside every tool call, not by a background export of the agent (`jobStarted`) and not by another user (an
   upload), or when the agent saved their unsaved work. A file the person saves during a running tool call is therefore not
@@ -427,7 +435,7 @@ calls the tools of the window's own session and asks an OpenAI-compatible servic
 | `results` | optional; where the document itself remembers what was written: `list` (a top-level key of a document in JSON, its items have an `id`) and `keys` of an item that an export sets; with `exports` also `settle`, the tool call that keeps the item `{id}` in the window from being written again |
 | `settings` | optional; JSON files in the window's `HOME` and the values set in them before each start (no welcome dialog, no auto-save into `/work`) |
 | `blockedHosts` | optional; hosts the application cannot reach, i.e. where it looks for updates; everything else passes |
-| `minSize` | optional; `width` and `height` below which the application cannot be used: a smaller page gets a larger desktop in its proportions, scaled down |
+| `minSize` | optional; `width` and `height` below which the application cannot be used: a smaller page gets a larger desktop in its proportions, scaled down, and does not change the desktop of a wider one. The page offers its zoom below 1000 px, so keep that `width` |
 | `web` | optional; the version in the browser, see below |
 
 With `agent` only `port`, `command`, `args`, `blockedHosts`, `minSize` and these:

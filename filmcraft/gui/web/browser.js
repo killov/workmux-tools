@@ -4,6 +4,7 @@
 // craft-common/README.md.
 
 import { $, wsUrl, RETRY_MS } from "./common.js";
+import { NARROW, startZoom } from "./zoom.js";
 
 const START_MS = 90_000; // download and start of the application
 const RESTART_MS = 2_000;
@@ -17,8 +18,6 @@ const IDLE_CHECK_MS = 5_000; // the application also changes the project by itse
 const PERSON_MS = 10_000; // a change that begins this long after the last input is still the person's
 const RESEND_MS = 5_000;
 const UPLOAD_PART = 1024 * 1024;
-const NARROW = 1000; // the application does not fit into less; a narrower page shows it scaled down
-const MAX_ZOOM = 4;
 const WHOLE_LIMIT = 192 * 1024 * 1024; // larger files of these kinds are slow, or cannot be opened in the browser
 const WHOLE_RE = /\.(mkv|webm|wav|aiff?|flac|ogg|mp3|png|jpe?g|tiff?|exr|dpx|gif)$/i;
 const SNAPSHOT = "workmux-state";
@@ -100,6 +99,7 @@ export function start({ status, changed }) {
   let loading = false;
   let uploads = new Map();
   let ids = 0;
+  let zoomer = null; // from the first start of the application
 
   const send = (message) => ws?.readyState === WebSocket.OPEN && ws.send(quoted(message));
   const step = (run) => (chain = chain.then(() => !stopped && run()).catch((err) => stopped || failed(err)));
@@ -448,7 +448,8 @@ export function start({ status, changed }) {
     window.workmuxStandalone = web.standalone ? web.api : null;
     frame.src = `app/index.html?${web.standalone ? "nosw" : "host=parent"}`;
     $("app").prepend(frame);
-    layout();
+    zoomer ??= startZoom($("app"), place);
+    zoomer.layout();
     loading = true;
     veil();
     const mine = frame;
@@ -703,56 +704,12 @@ export function start({ status, changed }) {
     return [control, work, exportText, notice].filter(Boolean).join(" · ");
   }
 
-  // The application does not rearrange for a narrow page: it keeps its width and is scaled, and can be zoomed and moved.
-  let zoom = 1;
-  let pan = { x: 0, y: 0 };
-  function layout() {
+  function place({ width, height, narrow, zoom, x, y }) {
     if (!frame) return;
-    const { clientWidth: width, clientHeight: height } = $("app");
-    const narrow = width < NARROW;
-    const scale = narrow ? width / NARROW : 1;
-    $("zoom").hidden = !narrow;
-    if (!narrow) {
-      zoom = 1;
-      $("pan").hidden = true;
-      $("zoom").setAttribute("aria-pressed", "false");
-    }
-    pan = { x: Math.min(0, Math.max(pan.x, width * (1 - zoom))), y: Math.min(0, Math.max(pan.y, height * (1 - zoom))) };
-    Object.assign(frame.style, narrow ? { width: `${NARROW}px`, height: `${height / scale}px`, transform: `translate(${pan.x}px, ${pan.y}px) scale(${scale * zoom})` } : { width: "100%", height: "100%", transform: "" });
+    const scale = width / NARROW;
+    Object.assign(frame.style, narrow ? { width: `${NARROW}px`, height: `${height / scale}px`, transform: `translate(${x}px, ${y}px) scale(${scale * zoom})` } : { width: "100%", height: "100%", transform: "" });
   }
-  const sizes = new ResizeObserver(layout);
-  sizes.observe($("app"));
 
-  const fingers = new Map();
-  const spread = () => {
-    const [a, b] = [...fingers.values()];
-    return { x: (a.x + (b ?? a).x) / 2, y: (a.y + (b ?? a).y) / 2, distance: b ? Math.hypot(a.x - b.x, a.y - b.y) : 0 };
-  };
-  const pad = $("pan");
-  pad.onpointerdown = (event) => {
-    pad.setPointerCapture(event.pointerId);
-    if (fingers.size < 2) fingers.set(event.pointerId, { x: event.offsetX, y: event.offsetY });
-  };
-  pad.onpointermove = (event) => {
-    if (!fingers.has(event.pointerId)) return;
-    const before = spread();
-    fingers.set(event.pointerId, { x: event.offsetX, y: event.offsetY });
-    const now = spread();
-    const wanted = before.distance ? Math.min(MAX_ZOOM, Math.max(1, (zoom * now.distance) / before.distance)) : zoom;
-    // The point between the fingers stays under them.
-    pan = { x: now.x - ((before.x - pan.x) * wanted) / zoom, y: now.y - ((before.y - pan.y) * wanted) / zoom };
-    zoom = wanted;
-    layout();
-  };
-  pad.onpointerup = pad.onpointercancel = (event) => fingers.delete(event.pointerId);
-
-  $("zoom").onclick = () => {
-    const on = pad.hidden;
-    pad.hidden = !on;
-    $("zoom").setAttribute("aria-pressed", String(on));
-    if (on && zoom === 1) zoom = 2;
-    layout();
-  };
   $("take").onclick = () => send({ type: "take" });
   $("export").onclick = () => send({ type: "export" });
   $("add").onclick = () => {
@@ -777,7 +734,7 @@ export function start({ status, changed }) {
       stopped = true;
       clearInterval(timer);
       clearTimeout(noticeTimer);
-      sizes.disconnect();
+      zoomer?.stop();
       window.removeEventListener("message", onMessage);
       document.removeEventListener("visibilitychange", onVisibility);
       window.removeEventListener("pagehide", onPageHide);
